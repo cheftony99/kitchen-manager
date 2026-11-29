@@ -1282,7 +1282,7 @@ function openPhPrice(id,e){
   const ing=ingredients.find(x=>x.id===id);if(!ing||ing.owner_id!==currentUser.id)return;
   phModalIng=ing;phModalPick=null;
   document.getElementById('php-title').textContent='Price for '+ing.name;
-  document.getElementById('php-unit').textContent=ing.unit;
+  document.getElementById('php-unit').textContent=ing.unit;document.getElementById('php-unit2').textContent=ing.unit;
   document.getElementById('php-manual').value=(parseFloat(ing.cost_per_unit)||0).toFixed(3);
   document.getElementById('php-search').value='';
   const cur=document.getElementById('php-current');
@@ -1302,7 +1302,7 @@ function renderPhCandidates(){
   document.getElementById('php-list').innerHTML=list.length?list.map(({p})=>{
     const pick=phPick(p);const sel=phModalPick&&phModalPick.key===p.key;
     return `<div class="ph-cand${sel?' sel':''}" onclick="phChoose('${encodeURIComponent(p.key)}')">
-      <div><div style="font-weight:600">${esc(p.name)}</div><div style="font-size:11px;color:var(--text3)">${pick?esc(pick.vendor||'')+' · '+phDate(pick.date)+(pick.kind==='quote'?' · quote':' · invoice'):''}</div></div>
+      <div><div style="font-weight:600">${sel?'✓ ':''}${esc(p.name)}</div><div style="font-size:11px;color:var(--text3)">${pick?esc(pick.vendor||'')+' · '+phDate(pick.date)+(pick.kind==='quote'?' · quote':' · invoice'):''}</div></div>
       <div class="mono">${pick?money(pick.unitPrice)+' '+esc(p.unit||''):'—'}</div></div>`;
   }).join(''):`<div style="font-size:12px;color:var(--text3);padding:8px 0;">No PriceHarbor items match. Try another word, or type the price below.</div>`;
 }
@@ -1311,8 +1311,12 @@ function phChoose(k){
   const row=document.getElementById('php-factor-row');
   if(phNeedsFactor(phModalIng.unit,p.unit)){
     row.style.display='';
-    document.getElementById('php-factor-q').textContent=`${p.name} is priced per ${phUnitWord(p.unit)}. How many ${phModalIng.unit} is that?`;
-    document.getElementById('php-factor').value=phModalIng.ph_key===p.key&&phModalIng.ph_factor?phModalIng.ph_factor:'';
+    const pu=phUnitWord(p.unit),ku=phModalIng.unit;
+    document.getElementById('php-factor-q').textContent=`Step 2: How many ${ku} make 1 ${pu}?`;
+    document.getElementById('php-factor-help').textContent=`${p.name} is sold per ${pu}; your recipes use ${ku}. Example: 12 oz steaks → 16 ÷ 12 = 1.33 per lb.`;
+    const fi=document.getElementById('php-factor');
+    fi.value=phModalIng.ph_key===p.key&&phModalIng.ph_factor?phModalIng.ph_factor:'';
+    row.scrollIntoView({block:'nearest'});setTimeout(()=>fi.focus(),50);
   }else row.style.display='none';
   phPreview();
 }
@@ -4591,18 +4595,19 @@ boot();
     <div class="modal-header"><div class="modal-title" id="php-title">Price</div><button class="close-btn" onclick="closeOverlay('ph-overlay')">✕</button></div>
     <div id="php-current"></div>
     <div id="php-ph">
-      <div class="form-label" style="margin-bottom:6px;">From PriceHarbor (your invoices and quotes)</div>
+      <div class="form-label" style="margin-bottom:6px;">Step 1: Click the matching PriceHarbor item</div>
       <input class="fi" id="php-search" placeholder="Search PriceHarbor items…" oninput="renderPhCandidates()" style="margin-bottom:8px;">
       <div id="php-list" style="max-height:260px;overflow-y:auto;"></div>
-      <div id="php-factor-row" style="display:none;margin-top:8px;">
-        <div class="form-label" id="php-factor-q"></div>
-        <input class="fi" id="php-factor" type="number" min="0" step="0.01" placeholder="e.g. 128" oninput="phPreview()">
+      <div id="php-factor-row" style="display:none;margin-top:10px;padding:10px 12px;border:2px solid var(--green);border-radius:var(--rsm);background:var(--green-dim);">
+        <div class="form-label" id="php-factor-q" style="color:var(--green);"></div>
+        <div id="php-factor-help" style="font-size:11.5px;color:var(--text2);margin:2px 0 6px;"></div>
+        <input class="fi" id="php-factor" type="number" min="0" step="0.01" placeholder="type the number here" oninput="phPreview()">
       </div>
       <div id="php-preview" style="font-size:12.5px;margin:8px 0;"></div>
       <button class="btn btn-accent" style="width:100%;margin-bottom:16px;" onclick="phLinkSave()">Use this PriceHarbor price</button>
     </div>
     <div id="php-upsell" style="display:none;" class="ph-bar ph-up"><div>Want this price to update itself? <strong>PriceHarbor</strong> reads your vendor invoices and keeps it current.</div><a class="btn btn-sm btn-accent" href="https://priceharbor.io/signup?from=kitchenpro" target="_blank" rel="noopener">Try 14 days →</a></div>
-    <div class="form-label" style="margin-bottom:6px;">Or type it yourself</div>
+    <div class="form-label" style="margin-bottom:6px;">Or skip PriceHarbor and type your own price per <span id="php-unit2"></span></div>
     <div style="display:flex;gap:8px;align-items:center;">
       <input class="fi" id="php-manual" type="number" min="0" step="0.001" style="flex:1;">
       <span style="font-size:12px;color:var(--text3);">per <span id="php-unit"></span></span>
