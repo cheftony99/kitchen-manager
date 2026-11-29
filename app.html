@@ -1321,7 +1321,8 @@ function phPreview(){
   if(!p){out.textContent='';return;}
   const{pick,cost}=phCostFor(phModalIng,p,parseFloat(document.getElementById('php-factor').value)||0);
   out.innerHTML=cost==null?'<span style="color:var(--amber)">Enter the conversion to see the cost.</span>'
-    :`= <strong>${money(cost,3)} per ${esc(phModalIng.unit)}</strong> (${money(pick.unitPrice)} ${esc(p.unit||'')} from ${esc(pick.vendor||'')})`;
+    :`= <strong>${money(cost,3)} per ${esc(phModalIng.unit)}</strong> (${money(pick.unitPrice)} ${esc(p.unit||'')} from ${esc(pick.vendor||'')}${pick.kind==='quote'?', quote':''})`
+      +((()=>{const old=parseFloat(phModalIng.cost_per_unit)||0;return old>0&&Math.abs(cost/old-1)>0.4?`<div style="color:var(--amber);font-weight:700;margin-top:4px">⚠ That's ${Math.round(Math.abs(cost/old-1)*100)}% ${cost>old?'above':'below'} your current ${money(old,3)}. Double-check it in PriceHarbor.</div>`:'';})());
 }
 async function phLinkSave(){
   const ing=phModalIng,p=phModalPick;if(!ing||!p){toast('Pick a PriceHarbor item first');return;}
@@ -1367,13 +1368,16 @@ function openPhSuggest(){
     let best=null,bs=0;for(const p of phPrices){if(!phPick(p))continue;const s=phScore(ing.name,p.name);if(s>bs){bs=s;best=p;}}
     if(!best||bs<0.45)return null;
     const{pick,cost}=phCostFor(ing,best,0);
-    return{ing,p:best,pick,cost,score:bs,taken:taken.has(best.key)};
+    const old=parseFloat(ing.cost_per_unit)||0;
+    const jump=cost!=null&&old>0&&Math.abs(cost/old-1)>0.4;
+    return{ing,p:best,pick,cost,score:bs,taken:taken.has(best.key),jump,old};
   }).filter(Boolean).sort((a,b)=>b.score-a.score);
   document.getElementById('phs-list').innerHTML=phSuggestRows.length?phSuggestRows.map((r,ix)=>`
     <label class="ph-cand" style="cursor:${r.cost==null?'default':'pointer'}">
-      <input type="checkbox" id="phs-${ix}" ${r.cost!=null&&r.score>=0.6&&!r.taken?'checked':''} ${r.cost==null?'disabled':''} style="margin-right:8px">
+      <input type="checkbox" id="phs-${ix}" ${r.cost!=null&&r.score>=0.6&&!r.taken&&!r.jump?'checked':''} ${r.cost==null?'disabled':''} style="margin-right:8px">
       <div style="flex:1"><div><strong>${esc(r.ing.name)}</strong> <span style="color:var(--text3)">(${esc(r.ing.unit)})</span></div>
         <div style="font-size:11px;color:var(--text3)">→ ${esc(r.p.name)} · ${money(r.pick.unitPrice)} ${esc(r.p.unit||'')} · ${esc(r.pick.vendor||'')}${r.taken?' · already linked to another ingredient':''}</div>
+        ${r.jump?`<div style="font-size:11px;color:var(--amber);font-weight:700">⚠ ${r.cost>r.old?'Up':'Down'} ${Math.round(Math.abs(r.cost/r.old-1)*100)}% from your current ${money(r.old,3)} — check this price in PriceHarbor before linking</div>`:''}
         ${r.cost==null?`<div style="font-size:11px;color:var(--amber)">Units don't convert (${esc(r.ing.unit)} vs ${phUnitWord(r.p.unit)}) — link this one from its price button</div>`:''}</div>
       <div class="mono">${r.cost==null?'—':money(r.cost,3)+'/'+esc(r.ing.unit)}</div></label>`).join('')
     :`<div style="font-size:13px;color:var(--text3);padding:10px 0;">No confident matches. Link ingredients one at a time from the Price column.</div>`;
