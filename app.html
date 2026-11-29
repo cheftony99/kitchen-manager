@@ -1657,7 +1657,12 @@ async function loadSubscription(){
   else{el.className='sub-badge sub-inactive';el.textContent=subscription.status;}
 }
 
-function hasAccess(){return subscription&&['active','trialing'].includes(subscription.status);}
+// Same rule the database enforces (kp_is_entitled): active/trialing/past_due and not more than 3 days past period end.
+function hasAccess(){
+  if(!subscription||!['active','trialing','past_due'].includes(subscription.status))return false;
+  const end=subscription.current_period_end?Date.parse(subscription.current_period_end):null;
+  return !end||end>Date.now()-3*864e5;
+}
 
 async function signOut(){await sb.auth.signOut();location.reload();}
 
