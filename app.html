@@ -276,12 +276,16 @@ tr:hover td{background:var(--surface2);}
 .ph-cand{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--border);border-radius:var(--rsm);margin-bottom:6px;cursor:pointer;font-size:12.5px;}
 .ph-cand:hover{background:var(--surface2);} .ph-cand.sel{border-color:var(--green);background:var(--green-dim);}
 </style>
+<link rel="icon" href="/favicon.ico" sizes="any" />
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
+<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 </head>
 <body>
 
 <!-- AUTH SCREEN -->
 <div class="auth-screen open" id="auth-screen">
   <div class="auth-box">
+    <img src="/brand/kp-badge-192.png" width="96" height="96" alt="KitchenPro" style="display:block;margin:0 auto 10px;" />
     <div class="auth-logo">Kitchen<br>Pro</div>
     <div class="auth-tag">Recipe &amp; Cost Control</div>
     <div class="auth-tabs">
@@ -331,7 +335,7 @@ tr:hover td{background:var(--surface2);}
 <!-- MAIN APP -->
 <div class="app" id="app" style="display:none;">
   <div class="sidebar">
-    <div class="brand"><div class="brand-name">Kitchen<br>Pro</div><div class="brand-sub">Recipe &amp; Cost Control</div></div>
+    <div class="brand" style="display:flex;align-items:center;gap:10px;"><img src="/brand/kp-mark-128.png" srcset="/brand/kp-mark-64.png 64w, /brand/kp-mark-128.png 128w" sizes="40px" alt="" aria-hidden="true" style="width:44px;height:44px;flex:none;" /><div><div class="brand-name">Kitchen<br>Pro</div><div class="brand-sub">Recipe &amp; Cost Control</div></div></div>
     <nav class="nav">
       <div class="nav-sec">Overview</div>
       <div class="nav-item active" onclick="nav('dashboard',this)"><span class="nav-icon">◈</span> Dashboard</div>

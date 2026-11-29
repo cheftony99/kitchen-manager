@@ -129,12 +129,16 @@ tr:hover td{background:var(--surface2);}
 
 ::-webkit-scrollbar{width:5px;}::-webkit-scrollbar-track{background:transparent;}::-webkit-scrollbar-thumb{background:var(--surface3);border-radius:3px;}
 </style>
+<link rel="icon" href="/favicon.ico" sizes="any" />
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
+<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 </head>
 <body>
 
 <!-- AUTH -->
 <div class="auth-screen open" id="auth-screen">
   <div class="auth-box">
+    <img src="/brand/kp-badge-192.png" width="80" height="80" alt="" style="display:block;margin:0 auto 8px;" />
     <div class="auth-logo">KitchenPro</div>
     <div class="auth-tag">Admin Dashboard</div>
     <div class="auth-err" id="auth-err"></div>
@@ -147,9 +151,9 @@ tr:hover td{background:var(--surface2);}
 <!-- MAIN APP -->
 <div class="app" id="app" style="display:none;">
   <div class="sidebar">
-    <div class="brand">
+    <div class="brand" style="display:flex;align-items:center;gap:10px;"><img src="/brand/kp-mark-128.png" srcset="/brand/kp-mark-64.png 64w, /brand/kp-mark-128.png 128w" sizes="40px" alt="" aria-hidden="true" style="width:40px;height:40px;flex:none;" /><div>
       <div class="brand-name">Kitchen<br>Pro</div>
-      <div class="brand-sub">Admin Panel</div>
+      <div class="brand-sub">Admin Panel</div></div>
     </div>
     <nav class="nav">
       <div class="nav-item active" onclick="showPanel('overview',this)"><span class="nav-icon">◈</span> Overview</div>
