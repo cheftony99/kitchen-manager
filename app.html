@@ -1704,34 +1704,10 @@ async function redeemPromoCode(){
 
   btn.disabled=true;btn.textContent='Checking...';
   try{
-    // Validate code
-    const{data:promo,error:pErr}=await sb.from('promo_codes').select('*').eq('code',code).maybeSingle();
-    if(pErr||!promo){errEl.textContent='Invalid code. Check spelling and try again.';errEl.style.display='block';btn.disabled=false;btn.textContent='Activate';return;}
-    if(promo.used_count>=promo.max_uses){errEl.textContent='This code has already been used.';errEl.style.display='block';btn.disabled=false;btn.textContent='Activate';return;}
-    if(promo.product && promo.product !== 'both' && promo.product !== 'kitchen_manager'){errEl.textContent='This code is not valid for KitchenPro.';errEl.style.display='block';btn.disabled=false;btn.textContent='Activate';return;}
-    if(promo.expires_at&&new Date(promo.expires_at)<new Date()){errEl.textContent='This code has expired.';errEl.style.display='block';btn.disabled=false;btn.textContent='Activate';return;}
-
-    // Check if already redeemed by this user
-    const{data:existing}=await sb.from('promo_redemptions').select('id').eq('promo_code_id',promo.id).eq('user_id',currentUser.id).maybeSingle();
-    if(existing){errEl.textContent='You already used this code.';errEl.style.display='block';btn.disabled=false;btn.textContent='Activate';return;}
-
-    // Create subscription (free access)
-    const{error:subErr}=await sb.from('subscriptions').upsert({
-      user_id:currentUser.id,
-      status:'active',
-      stripe_subscription_id:'promo_'+code+'_'+Date.now(),
-      product:'kitchen_manager',
-      current_period_end:new Date(Date.now()+365*24*60*60*1000).toISOString()
-    },{onConflict:'user_id',ignoreDuplicates:false});
-
-    if(subErr){console.error('sub error',subErr);errEl.textContent='Error activating. Please try again.';errEl.style.display='block';btn.disabled=false;btn.textContent='Activate';return;}
-
-    // Record redemption and increment used count
-    await sb.from('promo_redemptions').insert({promo_code_id:promo.id,user_id:currentUser.id});
-    await sb.rpc('increment_promo_used',{code_id:promo.id}).catch(()=>{
-      // Fallback if RPC doesn't exist: direct update
-      sb.from('promo_codes').update({used_count:promo.used_count+1}).eq('id',promo.id);
-    });
+    // Redeemed on the server (kitchenpro-redeem-promo): validates the code and grants access. The browser can't write subscriptions.
+    const res=await fetch(`${SB_URL}/functions/v1/kitchenpro-redeem-promo`,{method:'POST',headers:await aiHeaders(),body:JSON.stringify({code})});
+    const j=await res.json().catch(()=>({}));
+    if(!res.ok||!j.ok){errEl.textContent=j.error||'Could not activate this code. Please try again.';errEl.style.display='block';btn.disabled=false;btn.textContent='Activate';return;}
 
     // Reload subscription and enter app
     await loadSubscription();
@@ -1862,7 +1838,7 @@ async function recordReferral(){
   if(!refCode||!currentUser)return;
   try{
     // Look up affiliate
-    const{data:affiliate}=await sb.from('affiliates').select('id').eq('affiliate_code',refCode).maybeSingle();
+    const{data:affId}=await sb.rpc('kp_affiliate_for_code',{p_code:refCode});const affiliate=affId?{id:affId}:null;
     if(!affiliate)return;
     // Check if already recorded
     const{data:existing}=await sb.from('referrals').select('id').eq('referred_user_id',currentUser.id).maybeSingle();
@@ -3090,11 +3066,15 @@ async function saveRecipe(){
     description:document.getElementById('r-desc').value.trim()||null,
     owner_id:uid,updated_at:new Date().toISOString()};
   let rid=editingRecipeId;
+  // Edits save the new ingredient/step/component rows first and only then remove the old ones,
+  // so a dropped connection can never leave a recipe empty.
+  let oldRI=[],oldRS=[],oldRC=[];
   if(rid){
-    await sb.from('recipes').update(data).eq('id',rid);
-    await sb.from('recipe_ingredients').delete().eq('recipe_id',rid);
-    await sb.from('recipe_steps').delete().eq('recipe_id',rid);
-    await sb.from('recipe_components').delete().eq('parent_recipe_id',rid);
+    const{error:upErr}=await sb.from('recipes').update(data).eq('id',rid);
+    if(upErr){toast('Could not save: '+upErr.message);btn.textContent='Save recipe';btn.disabled=false;return;}
+    oldRI=recipeIngredients.filter(x=>x.recipe_id===rid).map(x=>x.id);
+    oldRS=recipeSteps.filter(x=>x.recipe_id===rid).map(x=>x.id);
+    oldRC=recipeComponents.filter(x=>x.parent_recipe_id===rid).map(x=>x.id);
     const allPhotoIds=recipePhotos.filter(x=>x.recipe_id===rid).map(x=>x.id);
     const keptIds=existingPhotos.map(x=>x.id);
     const delIds=allPhotoIds.filter(id=>!keptIds.includes(id));
@@ -3104,7 +3084,8 @@ async function saveRecipe(){
       await sb.from('recipe_photos').delete().in('id',delIds);
     }
   }else{
-    const{data:nr}=await sb.from('recipes').insert(data).select().single();
+    const{data:nr,error:insErr}=await sb.from('recipes').insert(data).select().single();
+    if(insErr||!nr){toast('Could not save: '+(insErr?.message||'unknown error'));btn.textContent='Save recipe';btn.disabled=false;return;}
     rid=nr.id;
   }
 
@@ -3132,10 +3113,22 @@ async function saveRecipe(){
     }
   }
 
-  if(resolvedRows.length) await sb.from('recipe_ingredients').insert(resolvedRows.map((r,i)=>({recipe_id:rid,ingredient_id:r.ingredient_id,quantity:r.quantity,unit:r.unit,sort_order:r.sort_order??i})));
-  if(stepRows.length) await sb.from('recipe_steps').insert(stepRows.map((r,i)=>({recipe_id:rid,instruction:r.instruction,step_number:i+1})));
-  // Save sub-recipe components
-  if(compRows.length) await sb.from('recipe_components').insert(compRows.filter(r=>r.component_recipe_id).map((r,i)=>({parent_recipe_id:rid,component_recipe_id:r.component_recipe_id,quantity:r.quantity,unit:r.unit,notes:r.notes||null,sort_order:i})));
+  const newIds={ri:[],rs:[],rc:[]};let partErr=null;
+  if(resolvedRows.length){const{data:d,error:e}=await sb.from('recipe_ingredients').insert(resolvedRows.map((r,i)=>({recipe_id:rid,ingredient_id:r.ingredient_id,quantity:r.quantity,unit:r.unit,sort_order:r.sort_order??i}))).select('id');partErr=partErr||e;newIds.ri=(d||[]).map(x=>x.id);}
+  if(!partErr&&stepRows.length){const{data:d,error:e}=await sb.from('recipe_steps').insert(stepRows.map((r,i)=>({recipe_id:rid,instruction:r.instruction,step_number:i+1}))).select('id');partErr=partErr||e;newIds.rs=(d||[]).map(x=>x.id);}
+  const compIns=compRows.filter(r=>r.component_recipe_id);
+  if(!partErr&&compIns.length){const{data:d,error:e}=await sb.from('recipe_components').insert(compIns.map((r,i)=>({parent_recipe_id:rid,component_recipe_id:r.component_recipe_id,quantity:r.quantity,unit:r.unit,notes:r.notes||null,sort_order:i}))).select('id');partErr=partErr||e;newIds.rc=(d||[]).map(x=>x.id);}
+  if(partErr){
+    // Roll back what we just added; the recipe keeps its previous ingredients/steps.
+    if(newIds.ri.length)await sb.from('recipe_ingredients').delete().in('id',newIds.ri);
+    if(newIds.rs.length)await sb.from('recipe_steps').delete().in('id',newIds.rs);
+    if(newIds.rc.length)await sb.from('recipe_components').delete().in('id',newIds.rc);
+    toast('Could not save ingredients/steps: '+partErr.message+' — nothing was lost, try again.');
+    btn.textContent='Save recipe';btn.disabled=false;return;
+  }
+  if(oldRI.length)await sb.from('recipe_ingredients').delete().in('id',oldRI);
+  if(oldRS.length)await sb.from('recipe_steps').delete().in('id',oldRS);
+  if(oldRC.length)await sb.from('recipe_components').delete().in('id',oldRC);
 
   // Save step photos
   if(rid) await sb.from('step_photos').delete().eq('recipe_id',rid);
