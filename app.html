@@ -462,12 +462,7 @@ tr:hover td{background:var(--surface2);}
           <select class="fs" id="cost-book-filter" onchange="renderCostTable()" style="width:180px;">
             <option value="">All books</option>
           </select>
-          <select class="fs" id="cost-type-filter" onchange="renderCostTable()" style="width:160px;">
-            <option value="">All types</option>
-            <option value="recipe">Standard recipes</option>
-            <option value="component">Sub-recipes</option>
-            <option value="composed">Composed dishes</option>
-          </select>
+          <select class="fs" id="cost-type-filter" onchange="renderCostTable()" style="display:none;"><option value="">Menu items</option></select>
           <select class="fs" id="cost-rating-filter" onchange="renderCostTable()" style="width:140px;">
             <option value="">All ratings</option>
             <option value="Excellent">Excellent (5+ pts under target)</option>
@@ -498,6 +493,11 @@ tr:hover td{background:var(--surface2);}
             </thead>
             <tbody id="cost-tbody"></tbody>
           </table>
+        </div>
+        <div class="card" style="padding:0;overflow:hidden;margin-top:14px;">
+          <div class="card-header" style="padding:12px 16px;"><div class="card-title">Prep items</div><div style="font-size:11px;color:var(--text3);">Made in-house, used in your menu items · cost flows into each dish</div></div>
+          <table><thead><tr><th>Prep item</th><th>Batch makes</th><th>Batch cost</th><th>Cost per unit</th><th>Used in</th></tr></thead>
+          <tbody id="prep-tbody"></tbody></table>
         </div>
       </div>
 
@@ -954,21 +954,20 @@ tr:hover td{background:var(--surface2);}
     <div class="form-grid">
       <div class="form-group"><div class="form-label">Recipe name *</div><input class="fi" id="r-name" placeholder="e.g. Pan-Seared Salmon"></div>
       <div class="form-group"><div class="form-label">Type</div>
-        <select class="fs" id="r-type">
-          <option value="recipe">Recipe (standard)</option>
-          <option value="component">Sub-recipe / component</option>
-          <option value="composed">Composed dish (final plate)</option>
+        <select class="fs" id="r-type" onchange="rTypeChanged()">
+          <option value="recipe">Menu item — sold to guests</option>
+          <option value="component">Prep item — used in other recipes</option>
         </select>
       </div>
       <div class="form-group"><div class="form-label">Category</div>
         <select class="fs" id="r-cat"><option>Starter</option><option selected>Main</option><option>Dessert</option><option>Beverage</option><option>Side</option><option>Special</option></select>
       </div>
-      <div class="form-group"><div class="form-label">Servings</div><input class="fi" type="number" id="r-servings" min="1" value="4"></div>
-      <div class="form-group"><div class="form-label">Menu price ($)</div><input class="fi" type="number" id="r-price" min="0" step="0.01" placeholder="0.00"></div>
+      <div class="form-group"><div class="form-label" id="r-servings-label">Servings</div><input class="fi" type="number" id="r-servings" min="1" value="4" oninput="updateLiveCost()"></div>
+      <div class="form-group"><div class="form-label" id="r-price-label">Menu price ($)</div><input class="fi" type="number" id="r-price" min="0" step="0.01" placeholder="0.00" oninput="updateLiveCost()"></div>
     </div>
     <!-- Yield unit row — for sub-recipes used by volume/weight -->
-    <div style="background:var(--green-dim);border:1px solid var(--green-dim);border-radius:var(--rsm);padding:10px 14px;margin-bottom:13px;">
-      <div style="font-size:11px;font-weight:700;color:var(--green);margin-bottom:8px;">BATCH YIELD <span style="font-weight:400;color:var(--text3);">— set this if recipe is used as a sub-recipe by weight or volume</span></div>
+    <div id="r-yield-box" style="background:var(--green-dim);border:1px solid var(--green-dim);border-radius:var(--rsm);padding:10px 14px;margin-bottom:13px;">
+      <div id="r-yield-title" style="font-size:11px;font-weight:700;color:var(--green);margin-bottom:8px;">BATCH SIZE</div>
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
         <div style="font-size:12px;color:var(--text2);">This recipe makes</div>
         <input class="fi" type="number" id="r-yield-amount" min="0" step="0.01" placeholder="e.g. 4" style="width:80px;" oninput="updateLiveCost()">
@@ -1404,7 +1403,7 @@ function renderPriceImpact(){
   const el=document.getElementById('price-impact');if(!el)return;
   const since=Date.now()-14*864e5;const moves=new Map();
   for(const h of priceHistory){if(new Date(h.recorded_at).getTime()<since||Math.abs(h.change_pct||0)<3)continue;if(!moves.has(h.ingredient_id))moves.set(h.ingredient_id,h);}
-  const dishes=recipes.filter(r=>r.menu_price>0&&(r.recipe_type||'recipe')!=='component');
+  const dishes=recipes.filter(r=>r.menu_price>0&&isMenuItem(r));
   const rows=[];
   for(const r of dishes){
     const hits=[];moves.forEach((h,iid)=>{if(recipeUsesIngredient(r.id,iid)){const ing=ingredients.find(i=>i.id===iid);if(ing)hits.push({ing,h});}});
@@ -1425,7 +1424,7 @@ function scheduleDishSnapshot(){clearTimeout(snapTimer);snapTimer=setTimeout(sav
 async function saveDishSnapshot(){
   if(!currentUser)return;const uid=currentUser.id,now=new Date().toISOString();
   if(!dishSnap.size){const{data}=await sb.from('kitchen_dish_costs').select('*').eq('owner_id',uid);(data||[]).forEach(d=>dishSnap.set(d.recipe_id,d));}
-  const dishes=recipes.filter(r=>r.owner_id===uid&&r.menu_price>0&&(r.recipe_type||'recipe')!=='component');
+  const dishes=recipes.filter(r=>r.owner_id===uid&&r.menu_price>0&&isMenuItem(r));
   const rows=dishes.map(r=>{
     const sv=r.servings||1,per=recipeCost(r.id)/sv,pct=per/r.menu_price*100,prev=dishSnap.get(r.id);
     const drivers=recipeIngredients.filter(x=>x.recipe_id===r.id).map(x=>{const ing=ingredients.find(i=>i.id===x.ingredient_id);return ing?{name:ing.name,cost:Math.round(convertedCost(ing,x.quantity,x.unit)/sv*100)/100,vendor:ing.ph_vendor||ing.supplier||null,source:ing.price_source||'manual'}:null;}).filter(Boolean).sort((a,b)=>b.cost-a.cost).slice(0,3);
@@ -1843,6 +1842,25 @@ function convertedCost(ing, qty, recipeUnit) {
   return (cpu / ingFactor) * (qty * recFactor);
 }
 
+// ── MENU ITEMS vs PREP ITEMS ──
+// Menu item = sold to guests (menu price, food cost %). Prep item = made in-house and used in other recipes
+// (batch size, cost per oz/qt). A prep item with a menu price is also sold on its own.
+function isPrep(r){return !!r&&r.recipe_type==='component';}
+function isMenuItem(r){return !!r&&(!isPrep(r)||r.menu_price>0);}
+function hasWeightYield(r){return !!r&&!!r.yield_amount&&!!r.yield_unit&&r.yield_unit!=='portion'&&r.yield_unit!=='each';}
+function componentLineCost(compId,qty,unit){
+  const comp=recipes.find(x=>x.id===compId);if(!comp)return 0;
+  if(hasWeightYield(comp))return recipeCostPerUnit(compId)*toOz(qty,unit);
+  return recipeCost(compId)/(comp.servings||1)*qty;
+}
+function prepCostLabel(r){
+  const c=recipeCost(r.id);
+  if(hasWeightYield(r)){const oz=toOz(r.yield_amount,r.yield_unit);const po=oz>0?c/oz:0;return `$${po.toFixed(3)}/oz · $${(po*toOz(1,r.yield_unit)).toFixed(2)}/${r.yield_unit}`;}
+  if(r.yield_amount&&r.yield_unit)return `$${(c/r.yield_amount).toFixed(2)}/${r.yield_unit}`;
+  return 'Set a batch size';
+}
+function usedIn(rid){return recipeComponents.filter(x=>x.component_recipe_id===rid).map(x=>recipes.find(y=>y.id===x.parent_recipe_id)).filter(Boolean);}
+
 // Cost per oz (or per unit if no yield unit set)
 function recipeCostPerUnit(rid, visited) {
   if(!visited) visited = new Set();
@@ -1896,25 +1914,30 @@ function renderAll(){renderDashboard();renderRecipeGrid();renderIngrTable();rend
 function renderDashboard(){
   document.getElementById('m-recipes').textContent=recipes.length;
   document.getElementById('m-ingr').textContent=ingredients.length;
-  if(!recipes.length){
+  const menu=recipes.filter(isMenuItem), priced=menu.filter(r=>r.menu_price>0);
+  if(!menu.length){
     ['m-avgcost','m-best'].forEach(id=>document.getElementById(id).textContent='—');
-    document.getElementById('dash-tbody').innerHTML='<tr class="empty-row"><td colspan="6">No recipes yet — add your first recipe above</td></tr>';
+    document.getElementById('dash-tbody').innerHTML='<tr class="empty-row"><td colspan="6">No menu items yet — add your first recipe above</td></tr>';
     return;
   }
-  const costs=recipes.map(r=>r.menu_price>0?(recipeCost(r.id)/(r.servings||1)/r.menu_price)*100:null).filter(x=>x!==null);
+  const per=r=>recipeCost(r.id)/(r.servings||1);
+  const costs=priced.map(r=>per(r)/r.menu_price*100);
   document.getElementById('m-avgcost').textContent=costs.length?(costs.reduce((a,b)=>a+b,0)/costs.length).toFixed(1)+'%':'—';
-  const best=recipes.slice().sort((a,b)=>(b.menu_price-recipeCost(b.id)/b.servings)-(a.menu_price-recipeCost(a.id)/a.servings))[0];
-  document.getElementById('m-best').textContent=best?'$'+(best.menu_price-recipeCost(best.id)/best.servings).toFixed(2):'—';
+  const best=priced.slice().sort((a,b)=>(b.menu_price-per(b))-(a.menu_price-per(a)))[0];
+  document.getElementById('m-best').textContent=best?'$'+(best.menu_price-per(best)).toFixed(2):'—';
   document.getElementById('m-best-name').textContent=best?.name||'';
-  document.getElementById('dash-tbody').innerHTML=recipes.map(r=>{
-    const c=recipeCost(r.id);const per=c/r.servings;
-    const pct=r.menu_price>0?(c/(r.servings||1)/r.menu_price)*100:0;
-    const cls=pct<30?'badge-green':pct<40?'badge-amber':'badge-red';
+  document.getElementById('dash-tbody').innerHTML=menu.map(r=>{
+    const p=per(r);
+    if(!(r.menu_price>0))return `<tr onclick="viewRecipe('${r.id}')" style="cursor:pointer;">
+      <td>${esc(r.name)}</td><td><span class="badge badge-gray">${r.category}</span></td>
+      <td class="mono">$${p.toFixed(2)}</td><td colspan="3" style="font-size:12px;color:var(--amber);font-weight:700;">Add a menu price — or make it a prep item</td></tr>`;
+    const pct=p/r.menu_price*100;
+    const cls=pct<=kitchenTarget?'badge-green':pct<kitchenTarget+8?'badge-amber':'badge-red';
     return `<tr onclick="viewRecipe('${r.id}')" style="cursor:pointer;">
       <td>${esc(r.name)}</td><td><span class="badge badge-gray">${r.category}</span></td>
-      <td class="mono">$${per.toFixed(2)}</td><td class="mono">$${r.menu_price.toFixed(2)}</td>
+      <td class="mono">$${p.toFixed(2)}</td><td class="mono">$${r.menu_price.toFixed(2)}</td>
       <td><span class="badge ${cls}">${pct.toFixed(1)}%</span></td>
-      <td class="mono" style="color:var(--green)">$${(r.menu_price-per).toFixed(2)}</td></tr>`;
+      <td class="mono" style="color:var(--green)">$${(r.menu_price-p).toFixed(2)}</td></tr>`;
   }).join('');
 }
 
@@ -2008,7 +2031,7 @@ function renderRecipeGrid(){
         }
         <div style="flex:1;min-width:0;">
           <div class="rl-name">${esc(r.name)}</div>
-          <div class="rl-meta">${r.category} · ${r.servings} servings
+          <div class="rl-meta">${isPrep(r)?'Prep item · makes '+(r.yield_amount?(+r.yield_amount)+' '+r.yield_unit:'?'):r.category+' · '+r.servings+' servings'}
             ${books.length?'· '+books.map(b=>`<span style="color:${b.color};font-weight:700;">${b.icon}${esc(b.name)}</span>`).join(', '):''}
           </div>
         </div>
@@ -2021,7 +2044,7 @@ function renderRecipeGrid(){
             <div style="font-size:12px;color:var(--text3);">Price</div>
             <div>$${r.menu_price.toFixed(2)}</div>
           </div>
-          <span class="rl-pct ${cls}">${pct.toFixed(1)}%</span>
+          ${isPrep(r)&&!(r.menu_price>0)?`<span class="rl-pct badge-gray">${prepCostLabel(r)}</span>`:`<span class="rl-pct ${cls}">${r.menu_price>0?pct.toFixed(1)+'%':'no price'}</span>`}
         </div>
       </div>`;
     }).join('');
@@ -2039,14 +2062,14 @@ function renderRecipeGrid(){
         ${hero?`<img class="rc-photo" src="${purl(hero)}" alt="${esc(r.name)}" loading="lazy">`:`<div class="rc-no-photo">🍽</div>`}
         <div class="rc-body">
           <div class="rc-name">${esc(r.name)}</div>
-          <div class="rc-meta">${r.category} · ${r.servings} servings${photos.length>1?' · '+photos.length+' photos':''}</div>
+          <div class="rc-meta">${isPrep(r)?'Prep item · makes '+(r.yield_amount?(+r.yield_amount)+' '+r.yield_unit:'?'):r.category+' · '+r.servings+' servings'}${photos.length>1?' · '+photos.length+' photos':''}</div>
           ${getBookBadges(r.id)?`<div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:8px;">${getBookBadges(r.id)}</div>`:''}
           <div class="rc-nums">
             <div><div class="rc-nl">Cost/serving</div><div class="rc-nv">$${per.toFixed(2)}</div></div>
             <div style="text-align:right"><div class="rc-nl">Menu price</div><div class="rc-nv">$${r.menu_price.toFixed(2)}</div></div>
           </div>
           <div class="profit-bar"><div class="profit-fill" style="width:${profPct.toFixed(0)}%;background:${barColor}"></div></div>
-          <div style="font-size:11px;color:var(--text3);margin-top:5px;">Food cost: ${pct.toFixed(1)}%</div>
+          <div style="font-size:11px;color:var(--text3);margin-top:5px;">${isPrep(r)&&!(r.menu_price>0)?prepCostLabel(r)+' · used in '+usedIn(r.id).length:(r.menu_price>0?'Food cost: '+pct.toFixed(1)+'%':'Add a menu price')}</div>
         </div></div>`;
     }).join('');
   }
@@ -2230,8 +2253,8 @@ function renderCostTable(){
   const typeFilter = document.getElementById('cost-type-filter')?.value||'';
   const ratingFilter = document.getElementById('cost-rating-filter')?.value||'';
 
-  let rows = recipes.map(r=>{
-    const c=recipeCost(r.id); const per=c/r.servings;
+  let rows = recipes.filter(isMenuItem).map(r=>{
+    const c=recipeCost(r.id); const per=c/(r.servings||1);
     const pct=r.menu_price>0?(c/(r.servings||1)/r.menu_price)*100:0;
     const gp=r.menu_price>0?r.menu_price-per:0;
     const rating=costRating(pct);
@@ -2241,7 +2264,7 @@ function renderCostTable(){
   // Filter
   rows = rows.filter(({r,rating})=>{
     const matchBook = !bookFilter || recipeBookItems.some(x=>x.book_id===bookFilter&&x.recipe_id===r.id);
-    const matchType = !typeFilter || (r.recipe_type||'recipe')===typeFilter;
+    const matchType = true;
     const matchRating = !ratingFilter || rating===ratingFilter;
     return matchBook && matchType && matchRating;
   });
@@ -2278,29 +2301,42 @@ function renderCostTable(){
       <div class="metric metric-red"><div class="metric-label">Needs review</div><div class="metric-val" style="color:var(--red)">${rows.filter(x=>x.rating==='Review').length}</div><div class="metric-sub">8+ pts over target</div></div>`;
   }
 
+  renderPrepTable(bookFilter);
   const tbody=document.getElementById('cost-tbody');
-  if(!rows.length){tbody.innerHTML='<tr class="empty-row"><td colspan="9">No recipes match your filters</td></tr>';return;}
+  if(!rows.length){tbody.innerHTML='<tr class="empty-row"><td colspan="9">No menu items match your filters</td></tr>';return;}
 
   tbody.innerHTML=rows.map(({r,c,per,pct,gp,rating})=>{
     const cls=pct<30?'badge-green':pct<40?'badge-amber':'badge-red';
     const ratingColor=rating==='Excellent'?'var(--green)':rating==='Good'?'var(--text2)':rating==='Fair'?'var(--amber)':'var(--red)';
-    const typeLabel = r.recipe_type==='composed'?'<span class="badge badge-blue">Composed</span>':r.recipe_type==='component'?'<span class="badge badge-gray">Sub-recipe</span>':'';
+    const typeLabel = isPrep(r)?'<span class="badge badge-gray">Prep · also sold</span>':'';
     const hasComponents = recipeComponents.some(x=>x.parent_recipe_id===r.id);
     return `<tr onclick="viewRecipe('${r.id}')" style="cursor:pointer;">
       <td>
         <div style="font-weight:700;">${esc(r.name)}</div>
-        ${hasComponents?'<div style="font-size:10px;color:var(--text3);">Includes sub-recipes</div>':''}
+        ${hasComponents?'<div style="font-size:10px;color:var(--text3);">Includes prep items</div>':''}
       </td>
       <td>${typeLabel||'<span style="font-size:11px;color:var(--text3);">—</span>'}</td>
       <td>${r.servings}</td>
       <td class="mono">$${c.toFixed(2)}</td>
       <td class="mono">$${per.toFixed(2)}</td>
-      <td class="mono">$${r.menu_price.toFixed(2)}</td>
+      ${r.menu_price>0?`<td class="mono">$${r.menu_price.toFixed(2)}</td>
       <td><span class="badge ${cls}">${pct.toFixed(1)}%</span></td>
       <td class="mono" style="color:var(--green)">$${gp.toFixed(2)}</td>
-      <td style="font-size:12px;font-weight:700;color:${ratingColor}">${rating}</td>
+      <td style="font-size:12px;font-weight:700;color:${ratingColor}">${rating}</td>`:`<td colspan="4" style="font-size:12px;color:var(--amber);font-weight:700;">Add a menu price — or make it a prep item</td>`}
     </tr>`;
   }).join('');
+}
+
+function renderPrepTable(bookFilter){
+  const el=document.getElementById('prep-tbody');if(!el)return;
+  const preps=recipes.filter(r=>isPrep(r)&&(!bookFilter||recipeBookItems.some(x=>x.book_id===bookFilter&&x.recipe_id===r.id))).sort((a,b)=>a.name.localeCompare(b.name));
+  el.innerHTML=preps.length?preps.map(r=>{const u=usedIn(r.id);return `<tr onclick="viewRecipe('${r.id}')" style="cursor:pointer;">
+    <td style="font-weight:700;">${esc(r.name)}</td>
+    <td>${r.yield_amount&&r.yield_unit?`${+r.yield_amount} ${r.yield_unit}`:'<span style="color:var(--amber);font-weight:700;">Set batch size</span>'}</td>
+    <td class="mono">$${recipeCost(r.id).toFixed(2)}</td>
+    <td class="mono">${prepCostLabel(r)}</td>
+    <td style="font-size:12px;">${u.length?u.map(x=>esc(x.name)).join(', '):'<span style="color:var(--text3);">Not used yet</span>'}</td></tr>`;}).join('')
+    :'<tr class="empty-row"><td colspan="5">No prep items yet. Make a sauce, dressing or rub a prep item and it shows here with its cost per oz.</td></tr>';
 }
 
 // ── PREP SHEETS ──
@@ -2494,8 +2530,7 @@ function viewRecipe(id){
   document.getElementById('view-body').innerHTML=`
     <div style="display:flex;gap:6px;margin-bottom:14px;flex-wrap:wrap;">
       <span class="badge badge-accent">${r.category}</span>
-      <span class="badge badge-gray">${r.servings} servings</span>
-      ${r.recipe_type==='composed'?'<span class="badge badge-blue">Composed dish</span>':r.recipe_type==='component'?'<span class="badge badge-gray">Sub-recipe</span>':''}
+      ${isPrep(r)?`<span class="badge badge-gray">Prep item</span><span class="badge badge-gray">Makes ${r.yield_amount&&r.yield_unit?(+r.yield_amount)+' '+r.yield_unit:'— set batch size'}</span>`:`<span class="badge badge-gray">Menu item</span><span class="badge badge-gray">${r.servings} serving${r.servings!==1?'s':''}</span>`}
       ${getBookBadges(id)}
       <button onclick="openAddToBookModal('${id}')" style="background:none;border:1px dashed var(--border2);color:var(--text3);font-size:10px;padding:2px 8px;border-radius:99px;cursor:pointer;font-family:var(--ff);">+ Add to book</button>
     </div>
@@ -2505,12 +2540,12 @@ function viewRecipe(id){
     ${r.description?`<p style="font-size:13px;color:var(--text2);margin-bottom:14px">${esc(r.description)}</p>`:''}
 
     ${comps.length?`
-    <div style="font-size:12px;color:var(--green);text-transform:uppercase;letter-spacing:.7px;margin-bottom:8px;font-weight:700;">Sub-recipe components</div>
+    <div style="font-size:12px;color:var(--green);text-transform:uppercase;letter-spacing:.7px;margin-bottom:8px;font-weight:700;">Prep items in this recipe</div>
     <table style="margin-bottom:16px;border:1px solid var(--green-dim);">
-      <thead style="background:var(--green-dim);"><tr><th>Component recipe</th><th>Qty</th><th>Unit</th><th>Cost</th></tr></thead>
+      <thead style="background:var(--green-dim);"><tr><th>Prep item</th><th>Qty</th><th>Unit</th><th>Cost</th></tr></thead>
       <tbody>${comps.map(comp=>{
         const cr=recipes.find(r=>r.id===comp.component_recipe_id);
-        const cc=cr?recipeCost(cr.id)/cr.servings*comp.quantity:0;
+        const cc=componentLineCost(comp.component_recipe_id,comp.quantity,comp.unit);
         return `<tr onclick="viewRecipe('${comp.component_recipe_id}')" style="cursor:pointer;">
           <td style="color:var(--green);font-weight:700;">↳ ${cr?cr.name:'Unknown'}</td>
           <td class="mono">${comp.quantity}</td><td>${comp.unit}</td>
@@ -2538,11 +2573,14 @@ function viewRecipe(id){
     }).join('')}</ul>`:''}
     <div class="cost-box">
       ${comps.length?`<div class="cost-line"><span>Ingredient cost</span><span class="mono">$${recipeIngredients.filter(x=>x.recipe_id===id).reduce((s,x)=>{const ing=ingredients.find(i=>i.id===x.ingredient_id);return s+convertedCost(ing,x.quantity,x.unit);},0).toFixed(2)}</span></div>`:''}
-      ${comps.length?`<div class="cost-line"><span>Sub-recipe cost</span><span class="mono" style="color:var(--green);">$${comps.reduce((s,comp)=>{const cr=recipes.find(r=>r.id===comp.component_recipe_id);return s+(cr?recipeCost(cr.id)/cr.servings*comp.quantity:0);},0).toFixed(2)}</span></div>`:''}
-      <div class="cost-line"><span>Total food cost</span><span class="mono">$${c.toFixed(2)}</span></div>
+      ${comps.length?`<div class="cost-line"><span>Prep items cost</span><span class="mono" style="color:var(--green);">$${comps.reduce((s,comp)=>s+componentLineCost(comp.component_recipe_id,comp.quantity,comp.unit),0).toFixed(2)}</span></div>`:''}
+      ${isPrep(r)?`<div class="cost-line"><span>Batch cost</span><span class="mono">$${c.toFixed(2)}</span></div>
+      <div class="cost-line total"><span>Cost per unit</span><span class="mono" style="color:var(--accent)">${prepCostLabel(r)}</span></div>
+      <div class="cost-line"><span>Used in</span><span>${usedIn(id).length?usedIn(id).map(x=>`<a href="#" onclick="viewRecipe('${x.id}');return false;" style="color:var(--green);font-weight:700;">${esc(x.name)}</a>`).join(', '):'Not used in a menu item yet'}</span></div>`:''}
+      ${!isPrep(r)||r.menu_price>0?`<div class="cost-line"><span>Total food cost</span><span class="mono">$${c.toFixed(2)}</span></div>
       <div class="cost-line"><span>Cost per serving</span><span class="mono">$${per.toFixed(2)}</span></div>
-      <div class="cost-line"><span>Menu price</span><span class="mono">$${r.menu_price.toFixed(2)}</span></div>
-      <div class="cost-line total"><span>Food cost %</span><span class="mono" style="color:var(--accent)">${pct.toFixed(1)}%</span></div>
+      <div class="cost-line"><span>Menu price</span><span class="mono">${r.menu_price>0?'$'+r.menu_price.toFixed(2):'<span style="color:var(--amber)">not set</span>'}</span></div>
+      <div class="cost-line total"><span>Food cost %</span><span class="mono" style="color:var(--accent)">${r.menu_price>0?pct.toFixed(1)+'%':'—'}</span></div>`:''}
     </div>
     <div style="display:flex;justify-content:flex-end;margin-top:13px">
       <button class="btn btn-danger" onclick="deleteRecipe('${id}')">Delete recipe</button>
@@ -2561,7 +2599,7 @@ function openRecipeModal(rid){
   if(rid){
     const r=recipes.find(x=>x.id===rid);
     document.getElementById('r-name').value=r.name;
-    document.getElementById('r-type').value=r.recipe_type||'recipe';
+    document.getElementById('r-type').value=r.recipe_type==='component'?'component':'recipe';
     document.getElementById('r-cat').value=r.category;
     document.getElementById('r-servings').value=r.servings;
     document.getElementById('r-price').value=r.menu_price;
@@ -2587,7 +2625,7 @@ function openRecipeModal(rid){
     document.getElementById('r-yield-amount').value='';
     document.getElementById('r-yield-unit').value='';
   }
-  renderIRList();renderCompList();renderSRList();renderPhotoPreview();updateLiveCost();
+  renderIRList();renderCompList();renderSRList();renderPhotoPreview();rTypeChanged();
   document.getElementById('recipe-overlay').classList.add('open');
 }
 
@@ -2630,7 +2668,7 @@ function addIR(){
 
 // ── COMPONENT ROWS (sub-recipes) ──
 function addComponentRow(){
-  const available=recipes.filter(r=>r.id!==editingRecipeId);
+  const available=recipes.filter(r=>r.id!==editingRecipeId).sort((a,b)=>(isPrep(b)-isPrep(a))||a.name.localeCompare(b.name));
   if(!available.length){toast('No other recipes to add as components yet.');return;}
   compRows.push({component_recipe_id:available[0].id,quantity:1,unit:'portion',notes:''});
   renderCompList();updateLiveCost();
@@ -2642,7 +2680,7 @@ function renderCompList(){
     l.innerHTML='<div style="font-size:12px;color:var(--text3);padding:8px 0;">No sub-recipes added. Click "+ Add recipe" to include another recipe as a component.</div>';
     return;
   }
-  const available=recipes.filter(r=>r.id!==editingRecipeId);
+  const available=recipes.filter(r=>r.id!==editingRecipeId).sort((a,b)=>(isPrep(b)-isPrep(a))||a.name.localeCompare(b.name));
   l.innerHTML=compRows.map((row,i)=>{
     const comp=recipes.find(r=>r.id===row.component_recipe_id);
     const hasYield=comp&&comp.yield_amount&&comp.yield_unit&&comp.yield_unit!=='portion'&&comp.yield_unit!=='each';
@@ -2665,7 +2703,7 @@ function renderCompList(){
     return `<div style="background:var(--green-dim);border-radius:var(--rsm);padding:10px 12px;margin-bottom:8px;">
       <div style="display:grid;grid-template-columns:2fr 80px 90px 24px;gap:7px;align-items:center;margin-bottom:6px;">
         <select class="fs" onchange="compRows[${i}].component_recipe_id=this.value;compRows[${i}].unit='${hasYield?'oz':'portion'}';renderCompList();updateLiveCost()">
-          ${available.map(r=>`<option value="${r.id}"${r.id===row.component_recipe_id?' selected':''}>${esc(r.name)}${r.recipe_type==='component'?' ●':r.yield_amount?' ◆':''}</option>`).join('')}
+          ${available.map(r=>`<option value="${r.id}"${r.id===row.component_recipe_id?' selected':''}>${esc(r.name)}${isPrep(r)?' — prep':''}</option>`).join('')}
         </select>
         <input class="fi" type="number" min="0" step="0.01" value="${row.quantity}" onchange="compRows[${i}].quantity=parseFloat(this.value)||1;updateLiveCost()" style="width:80px;">
         <select class="fs" onchange="compRows[${i}].unit=this.value;updateLiveCost()">
@@ -2866,14 +2904,7 @@ function removeStepPhoto(i) {
 
 function updateLiveCost(){
   const ingrTotal=ingrRows.reduce((s,row)=>{const ing=ingredients.find(i=>i.id===row.ingredient_id);return s+convertedCost(ing,row.quantity,row.unit);},0);
-  const compTotal=compRows.reduce((s,row)=>{
-    const comp=recipes.find(r=>r.id===row.component_recipe_id);
-    if(!comp) return s;
-    if(comp.yield_amount&&comp.yield_unit&&comp.yield_unit!=='portion'&&comp.yield_unit!=='each'){
-      return s+recipeCostPerUnit(comp.id)*toOz(row.quantity,row.unit);
-    }
-    return s+(recipeCost(comp.id)/comp.servings)*row.quantity;
-  },0);
+  const compTotal=compRows.reduce((s,row)=>s+componentLineCost(row.component_recipe_id,row.quantity,row.unit),0);
   const total=ingrTotal+compTotal;
   const servings=parseInt(document.getElementById('r-servings').value)||1;
   const price=parseFloat(document.getElementById('r-price').value)||0;
@@ -2900,16 +2931,29 @@ function updateLiveCost(){
     hintEl.style.color='var(--text3)';
   }
 
-  const pct=price>0?(total/price*100):null;
+  const pct=price>0?(total/servings/price*100):null;
   const pe=document.getElementById('lc-pct');
   pe.textContent=pct!==null?pct.toFixed(1)+'%':'—';
   pe.style.color=pct===null?'var(--text3)':pct<30?'var(--green)':pct<40?'#b45309':'var(--red)';
+}
+
+function rTypeChanged(){
+  const prep=document.getElementById('r-type').value==='component';
+  document.getElementById('r-servings-label').textContent=prep?'Portions per batch (optional)':'Servings (plates this recipe makes)';
+  document.getElementById('r-price-label').textContent=prep?'Menu price — only if also sold on its own':'Menu price ($)';
+  document.getElementById('r-yield-title').innerHTML=prep
+    ?'BATCH SIZE <span style="font-weight:400;color:var(--text3);">— required: how much one batch makes, e.g. 5 qt</span>'
+    :'BATCH YIELD <span style="font-weight:400;color:var(--text3);">— optional for menu items</span>';
+  document.getElementById('r-yield-box').style.display=prep?'':'none';
+  updateLiveCost();
 }
 
 // ── SAVE RECIPE ──
 async function saveRecipe(){
   const name=document.getElementById('r-name').value.trim();
   if(!name){toast('Please enter a recipe name.');return;}
+  if(document.getElementById('r-type').value==='component'&&!(parseFloat(document.getElementById('r-yield-amount').value)>0&&document.getElementById('r-yield-unit').value)){
+    toast('Prep items need a batch size, e.g. 5 qt');document.getElementById('r-yield-amount').focus();return;}
   const btn=document.getElementById('save-recipe-btn');
   btn.textContent='Saving...';btn.disabled=true;
   const uid=currentUser.id;
@@ -4307,7 +4351,7 @@ function renderBookFullView() {
           ${photo?`<img class="rl-thumb" src="${purl(photo.storage_path)}" loading="lazy">`:`<div class="rl-thumb-placeholder">🍽</div>`}
           <div style="flex:1;min-width:0;">
             <div class="rl-name">${esc(r.name)}</div>
-            <div class="rl-meta">${r.category} · ${r.servings} servings</div>
+            <div class="rl-meta">${isPrep(r)?'Prep item · makes '+(r.yield_amount?(+r.yield_amount)+' '+r.yield_unit:'?'):r.category+' · '+r.servings+' servings'}</div>
           </div>
           <div style="display:flex;align-items:center;gap:12px;flex-shrink:0;">
             <div class="rl-cost" style="text-align:right;">
@@ -4318,7 +4362,7 @@ function renderBookFullView() {
               <div style="font-size:11px;color:var(--text3);">Price</div>
               <div>$${r.menu_price.toFixed(2)}</div>
             </div>
-            <span class="rl-pct ${cls}">${pct.toFixed(1)}%</span>
+            ${isPrep(r)&&!(r.menu_price>0)?`<span class="rl-pct badge-gray">${prepCostLabel(r)}</span>`:`<span class="rl-pct ${cls}">${r.menu_price>0?pct.toFixed(1)+'%':'no price'}</span>`}
           </div>
         </div>`;
       }).join('') + `</div>`;
@@ -4341,7 +4385,7 @@ function renderBookFullView() {
               <div style="text-align:right"><div class="rc-nl">Menu price</div><div class="rc-nv">$${r.menu_price.toFixed(2)}</div></div>
             </div>
             <div class="profit-bar"><div class="profit-fill" style="width:${profPct.toFixed(0)}%;background:${barColor}"></div></div>
-            <div style="font-size:11px;color:var(--text3);margin-top:5px;">Food cost: ${pct.toFixed(1)}%</div>
+            <div style="font-size:11px;color:var(--text3);margin-top:5px;">${isPrep(r)&&!(r.menu_price>0)?prepCostLabel(r)+' · used in '+usedIn(r.id).length:(r.menu_price>0?'Food cost: '+pct.toFixed(1)+'%':'Add a menu price')}</div>
           </div>
         </div>`;
       }).join('') + `</div>`;
