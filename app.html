@@ -267,6 +267,14 @@ tr:hover td{background:var(--surface2);}
   /* Costing summary metrics: 2x2 grid */
   #panel-costing .metrics{grid-template-columns:1fr 1fr;}
 }
+
+.ph-bar{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 14px;margin-bottom:12px;border:1px solid var(--border);border-radius:var(--rsm);background:var(--surface2);font-size:12.5px;color:var(--text2);}
+.ph-ok{background:var(--green-dim);border-color:rgba(74,103,65,.25);}
+.ph-up{background:#fdf6ea;border-color:#ecd9b6;}
+.ph-bar a.btn{text-decoration:none;white-space:nowrap;}
+.ph-note{padding:10px 12px;margin-bottom:12px;border-radius:var(--rsm);background:var(--green-dim);font-size:12.5px;color:var(--text2);}
+.ph-cand{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--border);border-radius:var(--rsm);margin-bottom:6px;cursor:pointer;font-size:12.5px;}
+.ph-cand:hover{background:var(--surface2);} .ph-cand.sel{border-color:var(--green);background:var(--green-dim);}
 </style>
 </head>
 <body>
@@ -384,6 +392,7 @@ tr:hover td{background:var(--surface2);}
             <div class="metric-sub" id="m-best-name"></div>
           </div>
         </div>
+        <div class="card" id="price-impact-card"><div class="card-header"><div class="card-title">Price changes hitting your dishes</div><div style="font-size:11px;color:var(--text3);">last 14 days · target <span class="kt-label">30</span>%</div></div><div id="price-impact"></div></div>
         <div class="card"><div class="card-header"><div class="card-title">All recipes</div><div style="font-size:11px;color:var(--text3);">Click any row to view</div></div>
           <table><thead><tr><th>Recipe</th><th>Category</th><th>Cost/serving</th><th>Menu price</th><th>Food cost %</th><th>Gross profit</th></tr></thead>
           <tbody id="dash-tbody"></tbody></table>
@@ -441,8 +450,9 @@ tr:hover td{background:var(--surface2);}
       </div>
 
       <div class="panel" id="panel-ingredients">
+        <div id="ph-bar"></div>
         <input class="search-bar" id="ingr-search" placeholder="Search ingredients..." oninput="renderIngrTable()">
-        <div class="card" style="padding:0;"><table><thead><tr><th>Name</th><th>Unit</th><th>Cost/unit</th><th>Category</th><th>Supplier</th><th></th><th></th></tr></thead>
+        <div class="card" style="padding:0;"><table><thead><tr><th>Name</th><th>Unit</th><th>Cost/unit</th><th>Price from</th><th>Category</th><th>Supplier</th><th></th><th></th></tr></thead>
         <tbody id="ingr-tbody"></tbody></table></div>
       </div>
 
@@ -460,13 +470,13 @@ tr:hover td{background:var(--surface2);}
           </select>
           <select class="fs" id="cost-rating-filter" onchange="renderCostTable()" style="width:140px;">
             <option value="">All ratings</option>
-            <option value="Excellent">Excellent (&lt;25%)</option>
-            <option value="Good">Good (&lt;32%)</option>
-            <option value="Fair">Fair (&lt;40%)</option>
-            <option value="Review">Needs review (40%+)</option>
+            <option value="Excellent">Excellent (5+ pts under target)</option>
+            <option value="Good">Good (at or under target)</option>
+            <option value="Fair">Fair (a little over)</option>
+            <option value="Review">Needs review (8+ pts over)</option>
           </select>
           <div style="flex:1;"></div>
-          <div style="font-size:11px;color:var(--text3);">Target: &lt;32% food cost · Click column headers to sort</div>
+          <div style="font-size:11px;color:var(--text3);display:flex;align-items:center;gap:6px;">Target food cost <input class="fi" id="kt-input" type="number" min="5" max="80" step="1" value="30" style="width:60px;padding:4px 6px;" onchange="saveKitchenTarget(this.value)">% · Click column headers to sort</div>
         </div>
         <!-- Summary metrics -->
         <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:14px;" id="cost-summary-metrics"></div>
@@ -617,6 +627,7 @@ tr:hover td{background:var(--surface2);}
 
       <!-- INVOICES -->
       <div class="panel" id="panel-invoices">
+        <div id="ph-invoice-note"></div>
 
         <!-- UPLOAD ZONE -->
         <div id="inv-upload-zone">
@@ -1137,6 +1148,292 @@ tr:hover td{background:var(--surface2);}
 <div class="toast" id="toast"></div>
 
 <script>
+// ══ PRICEHARBOR LINK (2026-11) ══
+// Ingredient costs can come from PriceHarbor (latest invoice price, else best current quote) or be typed by hand.
+// Same Supabase project and login as PriceHarbor, so the KitchenPro session token works against PriceHarbor's hq-summary.
+const PH_SITE='https://priceharbor.io';
+let phState='idle'; // idle | loading | ok | none | error
+let phPrices=[], phError='', phSyncing=false, kitchenTarget=30, phModalIng=null, phModalPick=null, dishSnap=new Map(), snapTimer=null;
+const PH_WEIGHT_OZ={oz:1,lb:16,g:0.03527,kg:35.274};
+const PH_EACH=new Set(['each','portion','ea']);
+const PH_STOP=new Set(['fresh','grade','the','of','and','with','loose','case','cs','lb','lbs','oz','each','ea','ct','pk','pack','large','xl','jumbo','medium','small','whole','frozen','raw','premium','usda','choice','bulk','bag','box','fc','ks']);
+
+function phTokens(s){return (s||'').toLowerCase().replace(/[^a-z0-9 ]/g,' ').split(/\s+/).filter(w=>w.length>1&&!PH_STOP.has(w)&&!/^\d+$/.test(w)).map(w=>w.replace(/(es|s)$/,''));}
+function phScore(a,b){const A=new Set(phTokens(a)),B=new Set(phTokens(b));if(!A.size||!B.size)return 0;let n=0;A.forEach(w=>{if(B.has(w))n++;});return n/Math.min(A.size,B.size)*0.7+n/new Set([...A,...B]).size*0.3;}
+function phFind(key){return key?phPrices.find(p=>p.key===key)||null:null;}
+function phPick(p){if(!p)return null;if(p.paid&&p.paid.unitPrice!=null)return Object.assign({kind:'invoice'},p.paid);if(p.bestQuote&&p.bestQuote.unitPrice!=null)return Object.assign({kind:'quote'},p.bestQuote);return null;}
+function phUnitWord(u){return u==='$/lb'?'lb':u==='$/ea'?'each':(u||'unit').replace('$/','');}
+function phNeedsFactor(kpUnit,phUnit){return !((phUnit==='$/lb'&&PH_WEIGHT_OZ[kpUnit])||(phUnit==='$/ea'&&PH_EACH.has(kpUnit)));}
+// $ per KitchenPro unit, from PriceHarbor's price per its own unit. null = units don't convert and no factor set.
+function phToKpCost(kpUnit,phUnit,price,factor){
+  if(price==null)return null;
+  if(phUnit==='$/lb'&&PH_WEIGHT_OZ[kpUnit])return price/16*PH_WEIGHT_OZ[kpUnit];
+  if(phUnit==='$/ea'&&PH_EACH.has(kpUnit))return price;
+  if(factor>0)return price/factor;
+  return null;
+}
+function phDate(d){if(!d)return '';const x=new Date(d+'T12:00:00');return x.toLocaleDateString('en-US',{month:'short',day:'numeric'});}
+function money(n,dp){return '$'+(Number(n)||0).toFixed(dp==null?2:dp);}
+function foodCostPct(r){if(!(r.menu_price>0))return null;return recipeCost(r.id)/(r.servings||1)/r.menu_price*100;}
+
+// ── load + sync ──
+async function phAfterLoad(){
+  await loadKitchenSettings();
+  if(phState==='idle'){await phLoadPrices();await phSync({silent:true});}
+  renderPhBar();renderPriceImpact();scheduleDishSnapshot();
+}
+async function phLoadPrices(){
+  phState='loading';renderPhBar();
+  try{
+    const{data:{session}}=await sb.auth.getSession();
+    if(!session)throw new Error('Not signed in');
+    const today=new Date().toLocaleDateString('en-CA',{timeZone:'America/New_York'});
+    const res=await fetch(PH_SITE+'/.netlify/functions/hq-summary?prices=1&today='+today,{headers:{Authorization:'Bearer '+session.access_token}});
+    const j=await res.json().catch(()=>({}));
+    if(!res.ok)throw new Error(j.error||('PriceHarbor '+res.status));
+    phPrices=Array.isArray(j.prices)?j.prices:[];
+    phState=(j.itemCount>0&&phPrices.length)?'ok':'none';
+  }catch(e){phState='error';phError=e.message||String(e);console.warn('PriceHarbor',e);}
+  renderPhBar();
+}
+function phCostFor(ing,p,factor){const pick=phPick(p);if(!pick)return{pick:null,cost:null};return{pick,cost:phToKpCost(ing.unit,p.unit,pick.unitPrice,factor)};}
+async function logPriceChange(ing,oldCost,newCost,vendor){
+  if(!(oldCost>0)||Math.abs(newCost-oldCost)<0.0005)return;
+  const h={owner_id:currentUser.id,ingredient_id:ing.id,supplier_name:vendor||null,old_price:oldCost,new_price:newCost,change_pct:Math.round((newCost-oldCost)/oldCost*10000)/100,recorded_at:new Date().toISOString()};
+  const{data}=await sb.from('ingredient_price_history').insert(h).select().single();
+  if(data)priceHistory.unshift(data);
+}
+async function phSync(opts){
+  opts=opts||{};
+  if(phState!=='ok'||phSyncing)return 0;
+  phSyncing=true;let changed=0;const uid=currentUser.id,now=new Date().toISOString();
+  try{
+    await Promise.all(ingredients.filter(i=>i.owner_id===uid&&i.price_source==='priceharbor'&&i.ph_key).map(ing=>{
+      const p=phFind(ing.ph_key);const{pick,cost}=phCostFor(ing,p,parseFloat(ing.ph_factor)||0);
+      if(!pick||cost==null)return null;
+      const old=parseFloat(ing.cost_per_unit)||0,fresh=Math.round(cost*10000)/10000;
+      if(Math.abs(fresh-old)<0.0005&&ing.ph_date===pick.date&&ing.ph_vendor===pick.vendor)return null;
+      const upd={cost_per_unit:fresh,ph_price:pick.unitPrice,ph_unit:p.unit,ph_price_kind:pick.kind,ph_vendor:pick.vendor,ph_date:pick.date,ph_synced_at:now,supplier:pick.vendor||ing.supplier,updated_at:now};
+      return sb.from('ingredients').update(upd).eq('id',ing.id).then(({error})=>{
+        if(error){console.warn(error);return;}
+        Object.assign(ing,upd);changed++;return logPriceChange(ing,old,fresh,pick.vendor);
+      });
+    }));
+  }finally{phSyncing=false;}
+  if(changed){renderAll();if(!opts.silent)toast('✓ '+changed+' price'+(changed>1?'s':'')+' updated from PriceHarbor');}
+  else if(!opts.silent)toast('Prices are already up to date');
+  return changed;
+}
+async function phRefresh(){await phLoadPrices();await phSync({});renderPhBar();}
+
+// ── settings: target food cost ──
+async function loadKitchenSettings(){
+  const{data}=await sb.from('kitchen_settings').select('target_food_cost').eq('owner_id',currentUser.id).maybeSingle();
+  kitchenTarget=data&&data.target_food_cost?Number(data.target_food_cost):30;
+  const inp=document.getElementById('kt-input');if(inp)inp.value=kitchenTarget;
+  document.querySelectorAll('.kt-label').forEach(e=>e.textContent=kitchenTarget);
+}
+async function saveKitchenTarget(v){
+  const t=Math.max(5,Math.min(80,parseFloat(v)||30));
+  const{error}=await sb.from('kitchen_settings').upsert({owner_id:currentUser.id,target_food_cost:t,updated_at:new Date().toISOString()});
+  if(error){toast('Could not save target');return;}
+  kitchenTarget=t;document.querySelectorAll('.kt-label').forEach(e=>e.textContent=t);
+  renderAll();renderPriceImpact();toast('Target food cost set to '+t+'%');
+}
+function costRating(pct){return pct<kitchenTarget-5?'Excellent':pct<=kitchenTarget?'Good':pct<kitchenTarget+8?'Fair':'Review';}
+
+// ── ingredients screen: connection bar + price cell ──
+function renderPhBar(){
+  const el=document.getElementById('ph-bar');const note=document.getElementById('ph-invoice-note');
+  if(note)note.innerHTML=phState==='ok'?`<div class="ph-note">🔗 <strong>You're on PriceHarbor.</strong> Upload invoices there — linked ingredients here update on their own. Use this screen only for vendors you don't send to PriceHarbor. <a href="${PH_SITE}" target="_blank" rel="noopener">Open PriceHarbor →</a></div>`:'';
+  if(!el)return;
+  const mine=ingredients.filter(i=>i.owner_id===currentUser?.id);
+  const linked=mine.filter(i=>i.price_source==='priceharbor').length;
+  if(phState==='loading'||phState==='idle'){el.innerHTML=`<div class="ph-bar">Checking PriceHarbor for your latest prices…</div>`;return;}
+  if(phState==='ok'){
+    const needUnits=mine.filter(i=>i.price_source==='priceharbor'&&phCostFor(i,phFind(i.ph_key),parseFloat(i.ph_factor)||0).cost==null).length;
+    el.innerHTML=`<div class="ph-bar ph-ok"><div><strong>🔗 PriceHarbor connected</strong> · ${linked} of ${mine.length} ingredients priced from your invoices${needUnits?` · <span style="color:var(--amber)">${needUnits} need a unit conversion</span>`:''}</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;"><button class="btn btn-sm" onclick="openPhSuggest()">Suggest matches</button><button class="btn btn-sm btn-accent" onclick="phRefresh()">Update prices now</button></div></div>`;
+    return;
+  }
+  if(phState==='none'){
+    el.innerHTML=`<div class="ph-bar ph-up"><div><strong>Put ingredient costs on autopilot.</strong> PriceHarbor reads your vendor invoices — photos, PDFs, emails — and keeps every cost here current, so plate costs never go stale. Same login as KitchenPro.</div>
+      <a class="btn btn-sm btn-accent" href="${PH_SITE}/signup?from=kitchenpro" target="_blank" rel="noopener">Try PriceHarbor 14 days →</a></div>`;
+    return;
+  }
+  el.innerHTML=`<div class="ph-bar">Couldn't reach PriceHarbor right now (${esc(phError)}). Your saved prices are still used. <button class="btn btn-sm" onclick="phRefresh()">Retry</button></div>`;
+}
+function priceSourceCell(i){
+  if(!i.owner_id)return `<span class="badge badge-gray">Starter</span>`;
+  if(i.price_source==='priceharbor'){
+    const p=phFind(i.ph_key);const bad=phState==='ok'&&phCostFor(i,p,parseFloat(i.ph_factor)||0).cost==null;
+    const missing=phState==='ok'&&!p;
+    return `<span class="badge badge-green" style="cursor:pointer" onclick="openPhPrice('${i.id}',event)">🔗 PriceHarbor</span>
+      <div style="font-size:10px;color:var(--text3);margin-top:2px;">${esc(i.ph_vendor||'')}${i.ph_date?' · '+phDate(i.ph_date):''}${i.ph_price_kind==='quote'?' · quote':''}</div>
+      ${bad?`<div style="font-size:10px;color:var(--amber);font-weight:700;cursor:pointer" onclick="openPhPrice('${i.id}',event)">⚠ Set unit conversion</div>`:''}
+      ${missing?`<div style="font-size:10px;color:var(--amber);font-weight:700;">⚠ No longer in PriceHarbor</div>`:''}`;
+  }
+  return `<span class="badge badge-gray" style="cursor:pointer" onclick="openPhPrice('${i.id}',event)">Manual</span>${phState==='ok'?` <a href="#" style="font-size:11px;color:var(--green);font-weight:700;" onclick="openPhPrice('${i.id}',event);return false;">Link</a>`:''}`;
+}
+
+// ── price modal: link to PriceHarbor or type it ──
+function openPhPrice(id,e){
+  if(e){e.stopPropagation();e.preventDefault&&e.preventDefault();}
+  const ing=ingredients.find(x=>x.id===id);if(!ing||ing.owner_id!==currentUser.id)return;
+  phModalIng=ing;phModalPick=null;
+  document.getElementById('php-title').textContent='Price for '+ing.name;
+  document.getElementById('php-unit').textContent=ing.unit;
+  document.getElementById('php-manual').value=(parseFloat(ing.cost_per_unit)||0).toFixed(3);
+  document.getElementById('php-search').value='';
+  const cur=document.getElementById('php-current');
+  cur.innerHTML=ing.price_source==='priceharbor'
+    ?`<div class="ph-note">Now priced from PriceHarbor: <strong>${esc(ing.ph_name||ing.ph_key)}</strong> — ${money(ing.ph_price)} ${esc(ing.ph_unit||'')} from ${esc(ing.ph_vendor||'?')}${ing.ph_date?' on '+phDate(ing.ph_date):''}. <a href="#" onclick="phUnlink();return false;">Unlink</a></div>`:'';
+  document.getElementById('php-ph').style.display=phState==='ok'?'':'none';
+  document.getElementById('php-upsell').style.display=phState==='none'?'':'none';
+  document.getElementById('php-factor-row').style.display='none';
+  renderPhCandidates();
+  document.getElementById('ph-overlay').classList.add('open');
+}
+function renderPhCandidates(){
+  const ing=phModalIng;if(!ing)return;
+  const q=document.getElementById('php-search').value.trim();
+  let list=phPrices.map(p=>({p,s:phScore(q||ing.name,p.name)+(q&&p.name.toLowerCase().includes(q.toLowerCase())?1:0)}))
+    .filter(x=>x.s>0.15).sort((a,b)=>b.s-a.s).slice(0,8);
+  document.getElementById('php-list').innerHTML=list.length?list.map(({p})=>{
+    const pick=phPick(p);const sel=phModalPick&&phModalPick.key===p.key;
+    return `<div class="ph-cand${sel?' sel':''}" onclick="phChoose('${encodeURIComponent(p.key)}')">
+      <div><div style="font-weight:600">${esc(p.name)}</div><div style="font-size:11px;color:var(--text3)">${pick?esc(pick.vendor||'')+' · '+phDate(pick.date)+(pick.kind==='quote'?' · quote':' · invoice'):''}</div></div>
+      <div class="mono">${pick?money(pick.unitPrice)+' '+esc(p.unit||''):'—'}</div></div>`;
+  }).join(''):`<div style="font-size:12px;color:var(--text3);padding:8px 0;">No PriceHarbor items match. Try another word, or type the price below.</div>`;
+}
+function phChoose(k){
+  const p=phFind(decodeURIComponent(k));if(!p)return;phModalPick=p;renderPhCandidates();
+  const row=document.getElementById('php-factor-row');
+  if(phNeedsFactor(phModalIng.unit,p.unit)){
+    row.style.display='';
+    document.getElementById('php-factor-q').textContent=`${p.name} is priced per ${phUnitWord(p.unit)}. How many ${phModalIng.unit} is that?`;
+    document.getElementById('php-factor').value=phModalIng.ph_key===p.key&&phModalIng.ph_factor?phModalIng.ph_factor:'';
+  }else row.style.display='none';
+  phPreview();
+}
+function phPreview(){
+  const out=document.getElementById('php-preview');const p=phModalPick;
+  if(!p){out.textContent='';return;}
+  const{pick,cost}=phCostFor(phModalIng,p,parseFloat(document.getElementById('php-factor').value)||0);
+  out.innerHTML=cost==null?'<span style="color:var(--amber)">Enter the conversion to see the cost.</span>'
+    :`= <strong>${money(cost,3)} per ${esc(phModalIng.unit)}</strong> (${money(pick.unitPrice)} ${esc(p.unit||'')} from ${esc(pick.vendor||'')})`;
+}
+async function phLinkSave(){
+  const ing=phModalIng,p=phModalPick;if(!ing||!p){toast('Pick a PriceHarbor item first');return;}
+  const factor=parseFloat(document.getElementById('php-factor').value)||0;
+  const{pick,cost}=phCostFor(ing,p,factor);
+  if(!pick){toast('That item has no price yet in PriceHarbor');return;}
+  if(cost==null){toast('Enter the unit conversion first');return;}
+  await phApplyLink(ing,p,pick,cost,factor);
+  closeOverlay('ph-overlay');renderAll();toast('✓ '+ing.name+' now priced from PriceHarbor');
+}
+async function phApplyLink(ing,p,pick,cost,factor){
+  const old=parseFloat(ing.cost_per_unit)||0,fresh=Math.round(cost*10000)/10000,now=new Date().toISOString();
+  const upd={price_source:'priceharbor',ph_key:p.key,ph_name:p.name,ph_unit:p.unit,ph_factor:factor>0?factor:null,ph_price:pick.unitPrice,ph_price_kind:pick.kind,ph_vendor:pick.vendor,ph_date:pick.date,ph_synced_at:now,cost_per_unit:fresh,supplier:pick.vendor||ing.supplier,updated_at:now};
+  const{error}=await sb.from('ingredients').update(upd).eq('id',ing.id);
+  if(error){toast('Could not save: '+error.message);throw error;}
+  Object.assign(ing,upd);await logPriceChange(ing,old,fresh,pick.vendor);
+}
+async function phUnlink(){
+  const ing=phModalIng;if(!ing)return;
+  const upd={price_source:'manual',ph_key:null,ph_name:null,ph_unit:null,ph_factor:null,ph_price:null,ph_price_kind:null,ph_vendor:null,ph_date:null,ph_synced_at:null,updated_at:new Date().toISOString()};
+  const{error}=await sb.from('ingredients').update(upd).eq('id',ing.id);
+  if(error){toast('Could not unlink');return;}
+  Object.assign(ing,upd);openPhPrice(ing.id);renderAll();toast('Unlinked — price is now manual');
+}
+async function phManualSave(){
+  const ing=phModalIng;if(!ing)return;
+  const v=parseFloat(document.getElementById('php-manual').value);
+  if(!(v>=0)){toast('Enter a price');return;}
+  const old=parseFloat(ing.cost_per_unit)||0,now=new Date().toISOString();
+  const upd={price_source:'manual',ph_key:null,ph_name:null,ph_unit:null,ph_factor:null,ph_price:null,ph_price_kind:null,ph_vendor:null,ph_date:null,ph_synced_at:null,cost_per_unit:v,updated_at:now};
+  const{error}=await sb.from('ingredients').update(upd).eq('id',ing.id);
+  if(error){toast('Could not save: '+error.message);return;}
+  Object.assign(ing,upd);await logPriceChange(ing,old,v,ing.supplier);
+  closeOverlay('ph-overlay');renderAll();toast('✓ Price saved');
+}
+
+// ── bulk suggestions ──
+let phSuggestRows=[];
+function openPhSuggest(){
+  const mine=ingredients.filter(i=>i.owner_id===currentUser.id&&i.price_source!=='priceharbor');
+  const taken=new Set(ingredients.filter(i=>i.ph_key).map(i=>i.ph_key));
+  phSuggestRows=mine.map(ing=>{
+    let best=null,bs=0;for(const p of phPrices){if(!phPick(p))continue;const s=phScore(ing.name,p.name);if(s>bs){bs=s;best=p;}}
+    if(!best||bs<0.45)return null;
+    const{pick,cost}=phCostFor(ing,best,0);
+    return{ing,p:best,pick,cost,score:bs,taken:taken.has(best.key)};
+  }).filter(Boolean).sort((a,b)=>b.score-a.score);
+  document.getElementById('phs-list').innerHTML=phSuggestRows.length?phSuggestRows.map((r,ix)=>`
+    <label class="ph-cand" style="cursor:${r.cost==null?'default':'pointer'}">
+      <input type="checkbox" id="phs-${ix}" ${r.cost!=null&&r.score>=0.6&&!r.taken?'checked':''} ${r.cost==null?'disabled':''} style="margin-right:8px">
+      <div style="flex:1"><div><strong>${esc(r.ing.name)}</strong> <span style="color:var(--text3)">(${esc(r.ing.unit)})</span></div>
+        <div style="font-size:11px;color:var(--text3)">→ ${esc(r.p.name)} · ${money(r.pick.unitPrice)} ${esc(r.p.unit||'')} · ${esc(r.pick.vendor||'')}${r.taken?' · already linked to another ingredient':''}</div>
+        ${r.cost==null?`<div style="font-size:11px;color:var(--amber)">Units don't convert (${esc(r.ing.unit)} vs ${phUnitWord(r.p.unit)}) — link this one from its price button</div>`:''}</div>
+      <div class="mono">${r.cost==null?'—':money(r.cost,3)+'/'+esc(r.ing.unit)}</div></label>`).join('')
+    :`<div style="font-size:13px;color:var(--text3);padding:10px 0;">No confident matches. Link ingredients one at a time from the Price column.</div>`;
+  document.getElementById('ph-suggest-overlay').classList.add('open');
+}
+async function phSuggestSave(){
+  const pickRows=phSuggestRows.filter((r,ix)=>document.getElementById('phs-'+ix)?.checked);
+  if(!pickRows.length){toast('Nothing selected');return;}
+  let ok=0;for(const r of pickRows){try{await phApplyLink(r.ing,r.p,r.pick,r.cost,0);ok++;}catch(_){}}
+  closeOverlay('ph-suggest-overlay');renderAll();toast('✓ Linked '+ok+' ingredient'+(ok!==1?'s':'')+' to PriceHarbor');
+}
+
+// ── dashboard: price changes hitting dishes ──
+function recipeUsesIngredient(rid,iid,seen){
+  seen=seen||new Set();if(seen.has(rid))return false;seen.add(rid);
+  if(recipeIngredients.some(x=>x.recipe_id===rid&&x.ingredient_id===iid))return true;
+  return recipeComponents.filter(x=>x.parent_recipe_id===rid).some(x=>recipeUsesIngredient(x.component_recipe_id,iid,seen));
+}
+function renderPriceImpact(){
+  const el=document.getElementById('price-impact');if(!el)return;
+  const since=Date.now()-14*864e5;const moves=new Map();
+  for(const h of priceHistory){if(new Date(h.recorded_at).getTime()<since||Math.abs(h.change_pct||0)<3)continue;if(!moves.has(h.ingredient_id))moves.set(h.ingredient_id,h);}
+  const dishes=recipes.filter(r=>r.menu_price>0&&(r.recipe_type||'recipe')!=='component');
+  const rows=[];
+  for(const r of dishes){
+    const hits=[];moves.forEach((h,iid)=>{if(recipeUsesIngredient(r.id,iid)){const ing=ingredients.find(i=>i.id===iid);if(ing)hits.push({ing,h});}});
+    if(hits.length)rows.push({r,hits,pct:foodCostPct(r)});
+  }
+  rows.sort((a,b)=>(b.pct||0)-(a.pct||0));
+  const over=dishes.filter(r=>(foodCostPct(r)||0)>kitchenTarget).length;
+  const head=`<div style="font-size:12px;color:var(--text2);padding:10px 16px 6px;">${over?`<strong style="color:var(--red)">${over} dish${over>1?'es':''} over your ${kitchenTarget}% target</strong>`:`All priced dishes at or under your ${kitchenTarget}% target`} · ${dishes.length} dishes with a menu price</div>`;
+  if(!rows.length){el.innerHTML=head+`<div style="font-size:12px;color:var(--text3);padding:0 16px 14px;">No ingredient price moves of 3% or more in the last 2 weeks.</div>`;return;}
+  el.innerHTML=head+`<table><thead><tr><th>Dish</th><th>What changed</th><th>Food cost now</th></tr></thead><tbody>${rows.map(({r,hits,pct})=>`
+    <tr onclick="viewRecipe('${r.id}')" style="cursor:pointer"><td>${esc(r.name)}</td>
+    <td style="font-size:12px">${hits.map(({ing,h})=>`${esc(ing.name)} <span style="color:${h.change_pct>0?'var(--red)':'var(--green)'};font-weight:700">${h.change_pct>0?'▲':'▼'}${Math.abs(h.change_pct).toFixed(1)}%</span>${h.supplier_name?' <span style="color:var(--text3)">'+esc(h.supplier_name)+'</span>':''}`).join('<br>')}</td>
+    <td><span class="badge ${pct>kitchenTarget?'badge-red':'badge-green'}">${pct==null?'—':pct.toFixed(1)+'%'}</span></td></tr>`).join('')}</tbody></table>`;
+}
+
+// ── plate-cost snapshot for HQ ──
+function scheduleDishSnapshot(){clearTimeout(snapTimer);snapTimer=setTimeout(saveDishSnapshot,1500);}
+async function saveDishSnapshot(){
+  if(!currentUser)return;const uid=currentUser.id,now=new Date().toISOString();
+  if(!dishSnap.size){const{data}=await sb.from('kitchen_dish_costs').select('*').eq('owner_id',uid);(data||[]).forEach(d=>dishSnap.set(d.recipe_id,d));}
+  const dishes=recipes.filter(r=>r.owner_id===uid&&r.menu_price>0&&(r.recipe_type||'recipe')!=='component');
+  const rows=dishes.map(r=>{
+    const sv=r.servings||1,per=recipeCost(r.id)/sv,pct=per/r.menu_price*100,prev=dishSnap.get(r.id);
+    const drivers=recipeIngredients.filter(x=>x.recipe_id===r.id).map(x=>{const ing=ingredients.find(i=>i.id===x.ingredient_id);return ing?{name:ing.name,cost:Math.round(convertedCost(ing,x.quantity,x.unit)/sv*100)/100,vendor:ing.ph_vendor||ing.supplier||null,source:ing.price_source||'manual'}:null;}).filter(Boolean).sort((a,b)=>b.cost-a.cost).slice(0,3);
+    const moved=prev&&prev.food_cost_pct!=null&&Math.abs(pct-Number(prev.food_cost_pct))>=0.5;
+    return{recipe_id:r.id,owner_id:uid,name:r.name,category:r.category||null,menu_price:r.menu_price,cost_per_serving:Math.round(per*100)/100,food_cost_pct:Math.round(pct*10)/10,
+      prev_food_cost_pct:moved?prev.food_cost_pct:(prev?prev.prev_food_cost_pct:null),changed_at:moved?now:(prev?prev.changed_at:null),drivers,updated_at:now};
+  });
+  const same=r=>{const p=dishSnap.get(r.recipe_id);return p&&Number(p.food_cost_pct)===r.food_cost_pct&&Number(p.menu_price)===Number(r.menu_price)&&p.name===r.name&&JSON.stringify(p.drivers)===JSON.stringify(r.drivers);};
+  const todo=rows.filter(r=>!same(r));
+  if(todo.length){const{error}=await sb.from('kitchen_dish_costs').upsert(todo);if(error){console.warn('dish snapshot',error);return;}todo.forEach(r=>dishSnap.set(r.recipe_id,r));}
+  const keep=new Set(rows.map(r=>r.recipe_id));const gone=[...dishSnap.keys()].filter(k=>!keep.has(k));
+  if(gone.length){await sb.from('kitchen_dish_costs').delete().in('recipe_id',gone);gone.forEach(k=>dishSnap.delete(k));}
+}
+</script>
+
+<script>
 const SB_URL='https://gtswphdflghrairffhzg.supabase.co';
 const SB_KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imd0c3dwaGRmbGdocmFpcmZmaHpnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzQ0MDE0ODMsImV4cCI6MjA4OTk3NzQ4M30.0OHJygM6gHhT0YX6D5qen6Yl1kE2ZFRnw1CNWGsvaQI';
 // Checkout flow now goes through the `create-checkout-session` edge function
@@ -1497,12 +1794,13 @@ async function loadAll(){
   invoices=inv||[];invoiceLineItems=ili||[];priceHistory=ph||[];recipeBooks=rb||[];recipeBookItems=rbi||[];recipeComponents=rc||[];
   await loadUnitConversions();
   renderAll();
+  phAfterLoad();
 }
 
 // Unit conversion to oz for cost calculations
 const UNIT_TO_OZ = {
   oz:1, lb:16, g:0.03527, kg:35.274,
-  cup:8, qt:32, gal:128, L:33.814, ml:0.03381,
+  cup:8, qt:32, quart:32, pint:16, pt:16, gal:128, gallon:128, L:33.814, ml:0.03381,
   tbsp:0.5, tsp:0.1667,
   portion:1, each:1, bunch:1
 };
@@ -1584,7 +1882,7 @@ function recipeCost(rid, visited) {
 
 function purl(path){return sb.storage.from('recipe-photos').getPublicUrl(path).data.publicUrl;}
 
-function renderAll(){renderDashboard();renderRecipeGrid();renderIngrTable();renderCostTable();populatePrepSelect();renderInvoices();renderBooks();populateBookFilter();}
+function renderAll(){renderDashboard();renderRecipeGrid();renderIngrTable();renderCostTable();populatePrepSelect();renderInvoices();renderBooks();populateBookFilter();if(typeof renderPriceImpact==='function'){renderPriceImpact();renderPhBar();scheduleDishSnapshot();}}
 
 // ── DASHBOARD ──
 function renderDashboard(){
@@ -1595,14 +1893,14 @@ function renderDashboard(){
     document.getElementById('dash-tbody').innerHTML='<tr class="empty-row"><td colspan="6">No recipes yet — add your first recipe above</td></tr>';
     return;
   }
-  const costs=recipes.map(r=>r.menu_price>0?(recipeCost(r.id)/r.menu_price)*100:null).filter(x=>x!==null);
+  const costs=recipes.map(r=>r.menu_price>0?(recipeCost(r.id)/(r.servings||1)/r.menu_price)*100:null).filter(x=>x!==null);
   document.getElementById('m-avgcost').textContent=costs.length?(costs.reduce((a,b)=>a+b,0)/costs.length).toFixed(1)+'%':'—';
   const best=recipes.slice().sort((a,b)=>(b.menu_price-recipeCost(b.id)/b.servings)-(a.menu_price-recipeCost(a.id)/a.servings))[0];
   document.getElementById('m-best').textContent=best?'$'+(best.menu_price-recipeCost(best.id)/best.servings).toFixed(2):'—';
   document.getElementById('m-best-name').textContent=best?.name||'';
   document.getElementById('dash-tbody').innerHTML=recipes.map(r=>{
     const c=recipeCost(r.id);const per=c/r.servings;
-    const pct=r.menu_price>0?(c/r.menu_price)*100:0;
+    const pct=r.menu_price>0?(c/(r.servings||1)/r.menu_price)*100:0;
     const cls=pct<30?'badge-green':pct<40?'badge-amber':'badge-red';
     return `<tr onclick="viewRecipe('${r.id}')" style="cursor:pointer;">
       <td>${esc(r.name)}</td><td><span class="badge badge-gray">${r.category}</span></td>
@@ -1650,8 +1948,8 @@ function renderRecipeGrid(){
   // Sort
   f=[...f].sort((a,b)=>{
     const ca=recipeCost(a.id);const cb=recipeCost(b.id);
-    const pctA=a.menu_price>0?(ca/a.menu_price)*100:999;
-    const pctB=b.menu_price>0?(cb/b.menu_price)*100:999;
+    const pctA=a.menu_price>0?(ca/(a.servings||1)/a.menu_price)*100:999;
+    const pctB=b.menu_price>0?(cb/(b.servings||1)/b.menu_price)*100:999;
     switch(sort){
       case 'name': return a.name.localeCompare(b.name);
       case 'name-desc': return b.name.localeCompare(a.name);
@@ -1691,7 +1989,7 @@ function renderRecipeGrid(){
     grid.className='card recipe-list';
     grid.innerHTML=f.map(r=>{
       const c=recipeCost(r.id);const per=c/r.servings;
-      const pct=r.menu_price>0?(c/r.menu_price)*100:0;
+      const pct=r.menu_price>0?(c/(r.servings||1)/r.menu_price)*100:0;
       const cls=pct<30?'badge-green':pct<40?'badge-amber':'badge-red';
       const photo=recipePhotos.find(p=>p.recipe_id===r.id);
       const books=recipeBookItems.filter(x=>x.recipe_id===r.id).map(x=>recipeBooks.find(b=>b.id===x.book_id)).filter(Boolean);
@@ -1724,7 +2022,7 @@ function renderRecipeGrid(){
     grid.className='recipe-grid';
     grid.innerHTML=f.map(r=>{
       const c=recipeCost(r.id);const per=c/r.servings;
-      const pct=r.menu_price>0?(c/r.menu_price)*100:0;
+      const pct=r.menu_price>0?(c/(r.servings||1)/r.menu_price)*100:0;
       const profPct=r.menu_price>0?Math.min(100,(r.menu_price-per)/r.menu_price*100):0;
       const barColor=pct<30?'var(--green)':pct<40?'var(--amber)':'var(--red)';
       const photos=recipePhotos.filter(p=>p.recipe_id===r.id).sort((a,b)=>a.sort_order-b.sort_order);
@@ -1766,7 +2064,7 @@ function renderIngrTable(){
     return i.name.toLowerCase().includes(q)||i.category.toLowerCase().includes(q)||(i.supplier||'').toLowerCase().includes(q);
   });
   const tbody=document.getElementById('ingr-tbody');
-  if(!f.length){tbody.innerHTML=`<tr class="empty-row"><td colspan="7">${isReviewFilter?'No ingredients need review — you\'re all caught up! ✓':'No ingredients found.'}</td></tr>`;return;}
+  if(!f.length){tbody.innerHTML=`<tr class="empty-row"><td colspan="8">${isReviewFilter?'No ingredients need review — you\'re all caught up! ✓':'No ingredients found.'}</td></tr>`;return;}
   tbody.innerHTML=f.map(i=>{
     const hist = priceHistory.filter(h=>h.ingredient_id===i.id).sort((a,b)=>new Date(a.recorded_at)-new Date(b.recorded_at));
     const hasHist = hist.length > 0;
@@ -1777,7 +2075,8 @@ function renderIngrTable(){
       ${i.review_status==='needs_review'?`<div style="font-size:10px;color:var(--amber);font-weight:700;">⚠ Needs review${i.review_notes?' — '+i.review_notes:''}</div>`:''}
     </td>
     <td>${i.unit}</td>
-    <td class="mono">$${parseFloat(i.cost_per_unit).toFixed(3)} ${trendIcon}</td>
+    <td class="mono" ${i.owner_id===currentUser?.id?`style="cursor:pointer" title="Change price" onclick="openPhPrice('${i.id}',event)"`:''}>$${parseFloat(i.cost_per_unit).toFixed(3)} ${trendIcon}</td>
+    <td>${priceSourceCell(i)}</td>
     <td><span class="badge badge-gray">${esc(i.category)}</span></td>
     <td style="color:var(--text3)">${i.supplier||'—'}</td>
     <td>
@@ -1788,7 +2087,7 @@ function renderIngrTable(){
     <td><button class="del-btn" onclick="deleteIngredient('${i.id}',event)">✕</button></td>
   </tr>
   <tr id="trend-${i.id}" style="display:none;">
-    <td colspan="7" style="padding:0;"></td>
+    <td colspan="8" style="padding:0;"></td>
   </tr>`;
   }).join('');
 }
@@ -1925,9 +2224,9 @@ function renderCostTable(){
 
   let rows = recipes.map(r=>{
     const c=recipeCost(r.id); const per=c/r.servings;
-    const pct=r.menu_price>0?(c/r.menu_price)*100:0;
+    const pct=r.menu_price>0?(c/(r.servings||1)/r.menu_price)*100:0;
     const gp=r.menu_price>0?r.menu_price-per:0;
-    const rating=pct<25?'Excellent':pct<32?'Good':pct<40?'Fair':'Review';
+    const rating=costRating(pct);
     return {r,c,per,pct,gp,rating};
   });
 
@@ -1968,7 +2267,7 @@ function renderCostTable(){
       <div class="metric"><div class="metric-label">Avg food cost</div><div class="metric-val" style="color:${avgPct<32?'var(--green)':'var(--red)'}">${avgPct.toFixed(1)}%</div><div class="metric-sub">${rows.length} recipes shown</div></div>
       <div class="metric"><div class="metric-label">Excellent margin</div><div class="metric-val" style="color:var(--green)">${excellent}</div><div class="metric-sub">under 25% cost</div></div>
       <div class="metric"><div class="metric-label">Best profit</div><div class="metric-val">${bestRow?.r.name.split(' ')[0]||'—'}</div><div class="metric-sub">$${(bestRow?.gp||0).toFixed(2)}/serving</div></div>
-      <div class="metric metric-red"><div class="metric-label">Needs review</div><div class="metric-val" style="color:var(--red)">${rows.filter(x=>x.rating==='Review').length}</div><div class="metric-sub">over 40% cost</div></div>`;
+      <div class="metric metric-red"><div class="metric-label">Needs review</div><div class="metric-val" style="color:var(--red)">${rows.filter(x=>x.rating==='Review').length}</div><div class="metric-sub">8+ pts over target</div></div>`;
   }
 
   const tbody=document.getElementById('cost-tbody');
@@ -2073,7 +2372,7 @@ function loadPrepSheet(){
   const photos=recipePhotos.filter(x=>x.recipe_id===id).sort((a,b)=>a.sort_order-b.sort_order);
   const total=recipeCost(id);
   const perServing=(total/r.servings);
-  const pct=r.menu_price>0?(total/r.menu_price)*100:0;
+  const pct=r.menu_price>0?(total/(r.servings||1)/r.menu_price)*100:0;
 
   body.innerHTML=`
     <!-- Recipe header -->
@@ -2179,7 +2478,7 @@ function viewRecipe(id){
   const steps=recipeSteps.filter(x=>x.recipe_id===id).sort((a,b)=>a.step_number-b.step_number);
   const photos=recipePhotos.filter(x=>x.recipe_id===id).sort((a,b)=>a.sort_order-b.sort_order);
   const c=recipeCost(id);const per=c/r.servings;
-  const pct=r.menu_price>0?(c/r.menu_price)*100:0;
+  const pct=r.menu_price>0?(c/(r.servings||1)/r.menu_price)*100:0;
   document.getElementById('view-name').textContent=r.name;
   document.getElementById('view-edit-btn').style.display='';
   document.getElementById('view-edit-btn').onclick=()=>{closeOverlay('view-overlay');openRecipeModal(id);};
@@ -2740,7 +3039,7 @@ async function processBulkRecipePDF(file) {
 
     const response = await fetch(`${SB_URL}/functions/v1/parse-recipe-bulk`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${SB_KEY}` },
+      headers: await aiHeaders(),
       body: JSON.stringify({ base64, ingredientList: ingrList })
     });
 
@@ -3224,7 +3523,7 @@ async function processInvoice(file) {
     pctEl.textContent = 'AI is reading your invoice...';
     const res = await fetch(`${SB_URL}/functions/v1/parse-invoice`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${SB_KEY}` },
+      headers: await aiHeaders(),
       body: JSON.stringify({ base64: b64, mediaType: mimeType })
     });
 
@@ -3608,7 +3907,9 @@ async function importInvoiceIngredients() {
       );
 
       try {
-        if (existing) {
+        if (existing && existing.price_source === 'priceharbor') {
+          // Priced from PriceHarbor: keep that price, just record the line below
+        } else if (existing) {
           // Update cost and supplier
           const { error: upErr } = await sb.from('ingredients')
             .update({
@@ -3960,8 +4261,8 @@ function renderBookFullView() {
 
   f = [...f].sort((a,b)=>{
     const ca=recipeCost(a.id),cb=recipeCost(b.id);
-    const pctA=a.menu_price>0?(ca/a.menu_price)*100:999;
-    const pctB=b.menu_price>0?(cb/b.menu_price)*100:999;
+    const pctA=a.menu_price>0?(ca/(a.servings||1)/a.menu_price)*100:999;
+    const pctB=b.menu_price>0?(cb/(b.servings||1)/b.menu_price)*100:999;
     switch(sort){
       case 'name': return a.name.localeCompare(b.name);
       case 'name-desc': return b.name.localeCompare(a.name);
@@ -3991,7 +4292,7 @@ function renderBookFullView() {
     body.innerHTML=`<div class="card recipe-list">` +
       f.map(r=>{
         const c=recipeCost(r.id);const per=c/r.servings;
-        const pct=r.menu_price>0?(c/r.menu_price)*100:0;
+        const pct=r.menu_price>0?(c/(r.servings||1)/r.menu_price)*100:0;
         const cls=pct<30?'badge-green':pct<40?'badge-amber':'badge-red';
         const photo=recipePhotos.find(p=>p.recipe_id===r.id);
         return `<div class="rl-row" onclick="closeBookFullView();viewRecipe('${r.id}')">
@@ -4017,7 +4318,7 @@ function renderBookFullView() {
     body.innerHTML=`<div class="recipe-grid">` +
       f.map(r=>{
         const c=recipeCost(r.id);const per=c/r.servings;
-        const pct=r.menu_price>0?(c/r.menu_price)*100:0;
+        const pct=r.menu_price>0?(c/(r.servings||1)/r.menu_price)*100:0;
         const profPct=r.menu_price>0?Math.min(100,(r.menu_price-per)/r.menu_price*100):0;
         const barColor=pct<30?'var(--green)':pct<40?'var(--amber)':'var(--red)';
         const photos=recipePhotos.filter(p=>p.recipe_id===r.id);
@@ -4165,10 +4466,7 @@ async function processAIRecipeFile(file) {
 
     const response = await fetch(`${SB_URL}/functions/v1/parse-recipe`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${SB_KEY}`
-      },
+      headers: await aiHeaders(),
       body: JSON.stringify({ base64, mediaType, ingredientList: ingrList })
     });
 
@@ -4233,6 +4531,11 @@ async function processAIRecipeFile(file) {
   }
 }
 
+// AI readers need the signed-in user's own token (they check for an active KitchenPro subscription)
+async function aiHeaders(){
+  const{data:{session}}=await sb.auth.getSession();
+  return {'Content-Type':'application/json',apikey:SB_KEY,Authorization:'Bearer '+(session?session.access_token:SB_KEY)};
+}
 function fileToBase64(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -4272,10 +4575,46 @@ async function boot(){
     if(cancelledCheckout)toast('Checkout cancelled. Click "Start free trial" when you are ready.');
   } else {
     document.getElementById('auth-screen').classList.add('open');
+    if(params.get('signup'))authTab('signup');
   }
   sb.auth.onAuthStateChange((_,s)=>{if(s?.user&&!currentUser)onSignIn(s.user);});
 }
 boot();
 </script>
+<!-- PRICE: PriceHarbor link or manual -->
+<div class="overlay" id="ph-overlay">
+  <div class="modal modal-sm">
+    <div class="modal-header"><div class="modal-title" id="php-title">Price</div><button class="close-btn" onclick="closeOverlay('ph-overlay')">✕</button></div>
+    <div id="php-current"></div>
+    <div id="php-ph">
+      <div class="form-label" style="margin-bottom:6px;">From PriceHarbor (your invoices and quotes)</div>
+      <input class="fi" id="php-search" placeholder="Search PriceHarbor items…" oninput="renderPhCandidates()" style="margin-bottom:8px;">
+      <div id="php-list" style="max-height:260px;overflow-y:auto;"></div>
+      <div id="php-factor-row" style="display:none;margin-top:8px;">
+        <div class="form-label" id="php-factor-q"></div>
+        <input class="fi" id="php-factor" type="number" min="0" step="0.01" placeholder="e.g. 128" oninput="phPreview()">
+      </div>
+      <div id="php-preview" style="font-size:12.5px;margin:8px 0;"></div>
+      <button class="btn btn-accent" style="width:100%;margin-bottom:16px;" onclick="phLinkSave()">Use this PriceHarbor price</button>
+    </div>
+    <div id="php-upsell" style="display:none;" class="ph-bar ph-up"><div>Want this price to update itself? <strong>PriceHarbor</strong> reads your vendor invoices and keeps it current.</div><a class="btn btn-sm btn-accent" href="https://priceharbor.io/signup?from=kitchenpro" target="_blank" rel="noopener">Try 14 days →</a></div>
+    <div class="form-label" style="margin-bottom:6px;">Or type it yourself</div>
+    <div style="display:flex;gap:8px;align-items:center;">
+      <input class="fi" id="php-manual" type="number" min="0" step="0.001" style="flex:1;">
+      <span style="font-size:12px;color:var(--text3);">per <span id="php-unit"></span></span>
+      <button class="btn" onclick="phManualSave()">Save</button>
+    </div>
+  </div>
+</div>
+<!-- PRICEHARBOR: suggested matches -->
+<div class="overlay" id="ph-suggest-overlay">
+  <div class="modal">
+    <div class="modal-header"><div class="modal-title">Match ingredients to PriceHarbor</div><button class="close-btn" onclick="closeOverlay('ph-suggest-overlay')">✕</button></div>
+    <div style="font-size:12.5px;color:var(--text2);margin-bottom:10px;">Checked rows get their cost from your latest PriceHarbor invoice price (or best quote) from now on. Uncheck anything that isn't the same product.</div>
+    <div id="phs-list" style="max-height:55vh;overflow-y:auto;"></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;"><button class="btn" onclick="closeOverlay('ph-suggest-overlay')">Cancel</button><button class="btn btn-accent" onclick="phSuggestSave()">Link selected</button></div>
+  </div>
+</div>
+
 </body>
 </html>
