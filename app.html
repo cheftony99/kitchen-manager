@@ -1157,7 +1157,7 @@ const PH_WEIGHT_OZ={oz:1,lb:16,g:0.03527,kg:35.274};
 const PH_EACH=new Set(['each','portion','ea']);
 const PH_STOP=new Set(['fresh','grade','the','of','and','with','loose','case','cs','lb','lbs','oz','each','ea','ct','pk','pack','large','xl','jumbo','medium','small','whole','frozen','raw','premium','usda','choice','bulk','bag','box','fc','ks']);
 
-function phTokens(s){return (s||'').toLowerCase().replace(/[^a-z0-9 ]/g,' ').split(/\s+/).filter(w=>w.length>1&&!PH_STOP.has(w)&&!/^\d+$/.test(w)).map(w=>w.replace(/(es|s)$/,''));}
+function phTokens(s){return (s||'').toLowerCase().replace(/[^a-z0-9 ]/g,' ').split(/\s+/).filter(w=>w.length>1&&!PH_STOP.has(w)&&!/^\d+$/.test(w)).map(w=>w.replace(/ies$/,'y').replace(/(es|s)$/,''));}
 function phScore(a,b){const A=new Set(phTokens(a)),B=new Set(phTokens(b));if(!A.size||!B.size)return 0;let n=0;A.forEach(w=>{if(B.has(w))n++;});return n/Math.min(A.size,B.size)*0.7+n/new Set([...A,...B]).size*0.3;}
 function phFind(key){return key?phPrices.find(p=>p.key===key)||null:null;}
 function phPick(p){if(!p)return null;if(p.paid&&p.paid.unitPrice!=null)return Object.assign({kind:'invoice'},p.paid);if(p.bestQuote&&p.bestQuote.unitPrice!=null)return Object.assign({kind:'quote'},p.bestQuote);return null;}
@@ -1248,19 +1248,22 @@ function renderPhBar(){
   if(!el)return;
   const mine=ingredients.filter(i=>i.owner_id===currentUser?.id);
   const linked=mine.filter(i=>i.price_source==='priceharbor').length;
+  const missing=mine.filter(isMissingPrice).length, estimated=mine.filter(i=>i.price_source==='estimate'&&!isMissingPrice(i)).length;
+  const gapLine=(missing||estimated)?`<div style="margin-top:3px;">${missing?`<span style="color:var(--red);font-weight:700;">${missing} with no price</span>`:''}${missing&&estimated?' · ':''}${estimated?`<span style="color:var(--amber);font-weight:700;">${estimated} estimated</span>`:''}</div>`:'';
+  const gapBtn=missing?`<button class="btn btn-sm" onclick="priceMissingItems()">Price missing items</button>`:'';
   if(phState==='loading'||phState==='idle'){el.innerHTML=`<div class="ph-bar">Checking PriceHarbor for your latest prices…</div>`;return;}
   if(phState==='ok'){
     const needUnits=mine.filter(i=>i.price_source==='priceharbor'&&phCostFor(i,phFind(i.ph_key),parseFloat(i.ph_factor)||0).cost==null).length;
-    el.innerHTML=`<div class="ph-bar ph-ok"><div><strong>🔗 PriceHarbor connected</strong> · ${linked} of ${mine.length} ingredients priced from your invoices${needUnits?` · <span style="color:var(--amber)">${needUnits} need a unit conversion</span>`:''}</div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap;"><button class="btn btn-sm" onclick="openPhSuggest()">Suggest matches</button><button class="btn btn-sm btn-accent" onclick="phRefresh()">Update prices now</button></div></div>`;
+    el.innerHTML=`<div class="ph-bar ph-ok"><div><strong>🔗 PriceHarbor connected</strong> · ${linked} of ${mine.length} ingredients priced from your invoices${needUnits?` · <span style="color:var(--amber)">${needUnits} need a unit conversion</span>`:''}${gapLine}</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">${gapBtn}<button class="btn btn-sm" onclick="openPhSuggest()">Suggest matches</button><button class="btn btn-sm btn-accent" onclick="phRefresh()">Update prices now</button></div></div>`;
     return;
   }
   if(phState==='none'){
-    el.innerHTML=`<div class="ph-bar ph-up"><div><strong>Put ingredient costs on autopilot.</strong> PriceHarbor reads your vendor invoices — photos, PDFs, emails — and keeps every cost here current, so plate costs never go stale. Same login as KitchenPro.</div>
+    el.innerHTML=(gapLine?`<div class="ph-bar"><div>Price check${gapLine}</div>${gapBtn}</div>`:'')+`<div class="ph-bar ph-up"><div><strong>Put ingredient costs on autopilot.</strong> PriceHarbor reads your vendor invoices — photos, PDFs, emails — and keeps every cost here current, so plate costs never go stale. Same login as KitchenPro.</div>
       <a class="btn btn-sm btn-accent" href="${PH_SITE}/signup?from=kitchenpro" target="_blank" rel="noopener">Try PriceHarbor 14 days →</a></div>`;
     return;
   }
-  el.innerHTML=`<div class="ph-bar">Couldn't reach PriceHarbor right now (${esc(phError)}). Your saved prices are still used. <button class="btn btn-sm" onclick="phRefresh()">Retry</button></div>`;
+  el.innerHTML=(gapLine?`<div class="ph-bar"><div>Price check${gapLine}</div>${gapBtn}</div>`:'')+`<div class="ph-bar">Couldn't reach PriceHarbor right now (${esc(phError)}). Your saved prices are still used. <button class="btn btn-sm" onclick="phRefresh()">Retry</button></div>`;
 }
 function priceSourceCell(i){
   if(!i.owner_id)return `<span class="badge badge-gray">Starter</span>`;
@@ -1272,17 +1275,30 @@ function priceSourceCell(i){
       ${bad?`<div style="font-size:10px;color:var(--amber);font-weight:700;cursor:pointer" onclick="openPhPrice('${i.id}',event)">⚠ Set unit conversion</div>`:''}
       ${missing?`<div style="font-size:10px;color:var(--amber);font-weight:700;">⚠ No longer in PriceHarbor</div>`:''}`;
   }
+  if(isMissingPrice(i))return `<span class="badge badge-red" style="cursor:pointer" onclick="openPhPrice('${i.id}',event)">No price</span> <a href="#" style="font-size:11px;color:var(--green);font-weight:700;" onclick="openPhPrice('${i.id}',event);return false;">Add price</a>`;
+  if(i.price_source==='estimate')return `<span class="badge badge-amber" style="cursor:pointer" title="${esc(i.estimate_note||'AI estimate')}" onclick="openPhPrice('${i.id}',event)">Estimated</span>${phState==='ok'?` <a href="#" style="font-size:11px;color:var(--green);font-weight:700;" onclick="openPhPrice('${i.id}',event);return false;">Link</a>`:''}`;
   return `<span class="badge badge-gray" style="cursor:pointer" onclick="openPhPrice('${i.id}',event)">Manual</span>${phState==='ok'?` <a href="#" style="font-size:11px;color:var(--green);font-weight:700;" onclick="openPhPrice('${i.id}',event);return false;">Link</a>`:''}`;
 }
 
 // ── price modal: link to PriceHarbor or type it ──
-function openPhPrice(id,e){
+function openPhPrice(id,e,opts){
   if(e){e.stopPropagation();e.preventDefault&&e.preventDefault();}
   const ing=ingredients.find(x=>x.id===id);if(!ing||ing.owner_id!==currentUser.id)return;
-  phModalIng=ing;phModalPick=null;
+  phModalIng=ing;phModalPick=null;phEstFlag=false;phQueueMode=!!(opts&&opts.queue);
+  document.getElementById('php-est-note').textContent='';
+  const qh=document.getElementById('php-queue');
+  qh.style.display=phQueueMode?'':'none';
+  qh.textContent=phQueueMode?`New ingredient${npTotal>1?` · ${npTotal-npQueue.length} of ${npTotal}`:''} — what does it cost?`:'';
+  document.getElementById('php-skip-row').style.display=phQueueMode?'flex':'none';
+  document.getElementById('php-manual-label').textContent=phState==='ok'?'Not in PriceHarbor? Type what you pay':'What do you pay?';
+  const us=document.getElementById('php-unit-sel');
+  if(![...us.options].some(o=>o.value===ing.unit))us.insertAdjacentHTML('beforeend',`<option value="${esc(ing.unit)}">${esc(ing.unit)}</option>`);
+  us.value=ing.unit;
+  // the unit can only change while the item has no price yet (otherwise the saved price would be misread)
+  us.disabled=(parseFloat(ing.cost_per_unit)||0)>0;
   document.getElementById('php-title').textContent='Price for '+ing.name;
-  document.getElementById('php-unit').textContent=ing.unit;document.getElementById('php-unit2').textContent=ing.unit;
-  document.getElementById('php-manual').value=(parseFloat(ing.cost_per_unit)||0).toFixed(3);
+  document.getElementById('php-manual').value=(parseFloat(ing.cost_per_unit)||0)>0?(parseFloat(ing.cost_per_unit)).toFixed(3):'';
+  document.getElementById('php-manual').placeholder='e.g. 2.50';
   document.getElementById('php-search').value='';
   const cur=document.getElementById('php-current');
   cur.innerHTML=ing.price_source==='priceharbor'
@@ -1291,6 +1307,11 @@ function openPhPrice(id,e){
   document.getElementById('php-upsell').style.display=phState==='none'?'':'none';
   document.getElementById('php-factor-row').style.display='none';
   renderPhCandidates();
+  // New ingredient: if PriceHarbor has a confident match, pick it so one tap links it
+  if(phQueueMode&&phState==='ok'){
+    let best=null,bs=0;for(const p of phPrices){if(!phPick(p))continue;const sc=phScore(ing.name,p.name);if(sc>bs){bs=sc;best=p;}}
+    if(best&&bs>=0.6)phChoose(encodeURIComponent(best.key));
+  }
   document.getElementById('ph-overlay').classList.add('open');
 }
 function renderPhCandidates(){
@@ -1298,6 +1319,7 @@ function renderPhCandidates(){
   const q=document.getElementById('php-search').value.trim();
   let list=phPrices.map(p=>({p,s:phScore(q||ing.name,p.name)+(q&&p.name.toLowerCase().includes(q.toLowerCase())?1:0)}))
     .filter(x=>x.s>0.15).sort((a,b)=>b.s-a.s).slice(0,8);
+  document.getElementById('php-link-btn').style.display=list.length?'':'none';
   document.getElementById('php-list').innerHTML=list.length?list.map(({p})=>{
     const pick=phPick(p);const sel=phModalPick&&phModalPick.key===p.key;
     return `<div class="ph-cand${sel?' sel':''}" onclick="phChoose('${encodeURIComponent(p.key)}')">
@@ -1334,7 +1356,7 @@ async function phLinkSave(){
   if(!pick){toast('That item has no price yet in PriceHarbor');return;}
   if(cost==null){toast('Enter the unit conversion first');return;}
   await phApplyLink(ing,p,pick,cost,factor);
-  closeOverlay('ph-overlay');renderAll();toast('✓ '+ing.name+' now priced from PriceHarbor');
+  closeOverlay('ph-overlay');renderAll();toast('✓ '+ing.name+' now priced from PriceHarbor');phNext();
 }
 async function phApplyLink(ing,p,pick,cost,factor){
   const old=parseFloat(ing.cost_per_unit)||0,fresh=Math.round(cost*10000)/10000,now=new Date().toISOString();
@@ -1355,11 +1377,74 @@ async function phManualSave(){
   const v=parseFloat(document.getElementById('php-manual').value);
   if(!(v>=0)){toast('Enter a price');return;}
   const old=parseFloat(ing.cost_per_unit)||0,now=new Date().toISOString();
-  const upd={price_source:'manual',ph_key:null,ph_name:null,ph_unit:null,ph_factor:null,ph_price:null,ph_price_kind:null,ph_vendor:null,ph_date:null,ph_synced_at:null,cost_per_unit:v,updated_at:now};
+  const est=phEstFlag;
+  const upd={price_source:est?'estimate':'manual',estimate_note:est?(document.getElementById('php-est-note').dataset.note||null):null,
+    ph_key:null,ph_name:null,ph_unit:null,ph_factor:null,ph_price:null,ph_price_kind:null,ph_vendor:null,ph_date:null,ph_synced_at:null,cost_per_unit:v,updated_at:now};
   const{error}=await sb.from('ingredients').update(upd).eq('id',ing.id);
   if(error){toast('Could not save: '+error.message);return;}
   Object.assign(ing,upd);await logPriceChange(ing,old,v,ing.supplier);
-  closeOverlay('ph-overlay');renderAll();toast('✓ Price saved');
+  closeOverlay('ph-overlay');renderAll();toast(est?'✓ Estimated price saved — tagged "Estimated" until a real price comes in':'✓ Price saved');phNext();
+}
+
+// ── NEW-INGREDIENT PRICE QUEUE ──
+// Every ingredient KitchenPro creates (typed in a recipe, AI import, bulk import) gets asked for a price:
+// PriceHarbor match → what you pay → AI estimate → skip (tagged "No price").
+let npQueue=[],npTotal=0,phQueueMode=false,phEstFlag=false;
+function queueNewIngredient(ing){if(ing&&ing.id&&!npQueue.some(x=>x.id===ing.id)){npQueue.push(ing);npTotal++;}}
+function runPriceQueue(){
+  while(npQueue.length){
+    const next=npQueue.shift();const ing=ingredients.find(x=>x.id===next.id);
+    if(ing&&!((parseFloat(ing.cost_per_unit)||0)>0)){openPhPrice(ing.id,null,{queue:true});return;}
+  }
+  npTotal=0;phQueueMode=false;
+}
+function phNext(){if(phQueueMode)setTimeout(runPriceQueue,180);}
+function phSkip(){closeOverlay('ph-overlay');phNext();}
+function phSkipAll(){npQueue=[];npTotal=0;phQueueMode=false;closeOverlay('ph-overlay');toast('Skipped — find them later under Ingredients → "No price"');}
+function phCloseQueue(){if(phQueueMode)phSkipAll();else closeOverlay('ph-overlay');}
+function priceMissingItems(){
+  ingredients.filter(i=>i.owner_id===currentUser.id&&!((parseFloat(i.cost_per_unit)||0)>0)).forEach(queueNewIngredient);
+  if(!npQueue.length){toast('Every ingredient has a price');return;}
+  runPriceQueue();
+}
+async function phUnitChange(u){
+  const ing=phModalIng;if(!ing||(parseFloat(ing.cost_per_unit)||0)>0)return;
+  const{error}=await sb.from('ingredients').update({unit:u,updated_at:new Date().toISOString()}).eq('id',ing.id);
+  if(error){toast('Could not change unit');return;}
+  ing.unit=u;document.getElementById('php-est-note').textContent='';phEstFlag=false;
+  if(phModalPick)phChoose(encodeURIComponent(phModalPick.key));
+}
+async function phEstimate(){
+  const ing=phModalIng;if(!ing)return;
+  const btn=document.getElementById('php-est-btn'),note=document.getElementById('php-est-note');
+  btn.disabled=true;btn.textContent='✨ Estimating…';note.textContent='';note.style.color='var(--amber)';
+  try{
+    const res=await fetch(`${SB_URL}/functions/v1/estimate-ingredient-price`,{method:'POST',headers:await aiHeaders(),body:JSON.stringify({name:ing.name,unit:ing.unit})});
+    const j=await res.json().catch(()=>({}));
+    if(!res.ok||!(j.unit_price>0))throw new Error(j.error||'Could not estimate');
+    document.getElementById('php-manual').value=j.unit_price;
+    phEstFlag=true;
+    const range=j.low&&j.high?` (typical ${money(j.low,3)}–${money(j.high,3)})`:'';
+    note.dataset.note=`AI estimate ${money(j.unit_price,3)}/${ing.unit}${range}${j.basis?' · '+j.basis:''}`;
+    note.innerHTML=`≈ <strong>${money(j.unit_price,3)} per ${esc(ing.unit)}</strong>${esc(range)}${j.basis?' · '+esc(j.basis):''}. Click <strong>Save</strong> — it's tagged "Estimated" until a real price comes in.`;
+  }catch(err){note.style.color='var(--red)';note.textContent=err.message;}
+  btn.disabled=false;btn.textContent="✨ Don't know? Estimate it for me";
+}
+
+// ── price quality: which costs a dish rests on ──
+function isMissingPrice(i){return !!i&&!((parseFloat(i.cost_per_unit)||0)>0);}
+function costGaps(rid,seen){
+  seen=seen||new Set();const out={est:new Set(),miss:new Set()};if(seen.has(rid))return out;seen.add(rid);
+  recipeIngredients.filter(x=>x.recipe_id===rid).forEach(x=>{const i=ingredients.find(y=>y.id===x.ingredient_id);if(!i)return;
+    if(isMissingPrice(i))out.miss.add(i.name);else if(i.price_source==='estimate')out.est.add(i.name);});
+  recipeComponents.filter(x=>x.parent_recipe_id===rid).forEach(x=>{const g=costGaps(x.component_recipe_id,seen);g.est.forEach(n=>out.est.add(n));g.miss.forEach(n=>out.miss.add(n));});
+  return out;
+}
+function costGapNote(rid,long){
+  const g=costGaps(rid);if(!g.est.size&&!g.miss.size)return '';
+  const parts=[];if(g.est.size)parts.push(`${g.est.size} estimated`);if(g.miss.size)parts.push(`${g.miss.size} missing`);
+  const names=long?`: ${[...g.miss].map(n=>n+' (missing)').concat([...g.est].map(n=>n+' (estimated)')).join(', ')}`:'';
+  return `<div style="font-size:10.5px;color:${g.miss.size?'var(--red)':'var(--amber)'};font-weight:700;">⚠ Includes ${parts.join(', ')} price${g.est.size+g.miss.size>1?'s':''}${esc(names)}</div>`;
 }
 
 // ── bulk suggestions ──
@@ -1934,7 +2019,7 @@ function renderDashboard(){
     const pct=p/r.menu_price*100;
     const cls=pct<=kitchenTarget?'badge-green':pct<kitchenTarget+8?'badge-amber':'badge-red';
     return `<tr onclick="viewRecipe('${r.id}')" style="cursor:pointer;">
-      <td>${esc(r.name)}</td><td><span class="badge badge-gray">${r.category}</span></td>
+      <td>${esc(r.name)}${costGapNote(r.id)}</td><td><span class="badge badge-gray">${r.category}</span></td>
       <td class="mono">$${p.toFixed(2)}</td><td class="mono">$${r.menu_price.toFixed(2)}</td>
       <td><span class="badge ${cls}">${pct.toFixed(1)}%</span></td>
       <td class="mono" style="color:var(--green)">$${(r.menu_price-p).toFixed(2)}</td></tr>`;
@@ -2314,6 +2399,7 @@ function renderCostTable(){
       <td>
         <div style="font-weight:700;">${esc(r.name)}</div>
         ${hasComponents?'<div style="font-size:10px;color:var(--text3);">Includes prep items</div>':''}
+        ${costGapNote(r.id)}
       </td>
       <td>${typeLabel||'<span style="font-size:11px;color:var(--text3);">—</span>'}</td>
       <td>${r.servings}</td>
@@ -2331,7 +2417,7 @@ function renderPrepTable(bookFilter){
   const el=document.getElementById('prep-tbody');if(!el)return;
   const preps=recipes.filter(r=>isPrep(r)&&(!bookFilter||recipeBookItems.some(x=>x.book_id===bookFilter&&x.recipe_id===r.id))).sort((a,b)=>a.name.localeCompare(b.name));
   el.innerHTML=preps.length?preps.map(r=>{const u=usedIn(r.id);return `<tr onclick="viewRecipe('${r.id}')" style="cursor:pointer;">
-    <td style="font-weight:700;">${esc(r.name)}</td>
+    <td style="font-weight:700;">${esc(r.name)}${costGapNote(r.id)}</td>
     <td>${r.yield_amount&&r.yield_unit?`${+r.yield_amount} ${r.yield_unit}`:'<span style="color:var(--amber);font-weight:700;">Set batch size</span>'}</td>
     <td class="mono">$${recipeCost(r.id).toFixed(2)}</td>
     <td class="mono">${prepCostLabel(r)}</td>
@@ -2571,6 +2657,7 @@ function viewRecipe(id){
         </div>
       </li>`;
     }).join('')}</ul>`:''}
+    ${costGapNote(id,true)?`<div style="margin:0 0 8px;">${costGapNote(id,true)}</div>`:''}
     <div class="cost-box">
       ${comps.length?`<div class="cost-line"><span>Ingredient cost</span><span class="mono">$${recipeIngredients.filter(x=>x.recipe_id===id).reduce((s,x)=>{const ing=ingredients.find(i=>i.id===x.ingredient_id);return s+convertedCost(ing,x.quantity,x.unit);},0).toFixed(2)}</span></div>`:''}
       ${comps.length?`<div class="cost-line"><span>Prep items cost</span><span class="mono" style="color:var(--green);">$${comps.reduce((s,comp)=>s+componentLineCost(comp.component_recipe_id,comp.quantity,comp.unit),0).toFixed(2)}</span></div>`:''}
@@ -2797,12 +2884,12 @@ function selectIngredient(i,id,name){
 async function createAndSelectIngr(i,name){
   const uid=currentUser.id;
   const{data:ni}=await sb.from('ingredients').insert({
-    name:name.trim(),unit:'oz',cost_per_unit:0,category:'Other',owner_id:uid
+    name:name.trim(),unit:ingrRows[i]?.unit||'oz',cost_per_unit:0,category:'Other',owner_id:uid
   }).select().single();
   if(ni){
     ingredients.push(ni);
     selectIngredient(i,ni.id,ni.name);
-    toast('✓ "'+ni.name+'" created — add cost in Ingredients tab');
+    queueNewIngredient(ni);runPriceQueue();
   }
 }
 
@@ -3001,7 +3088,7 @@ async function saveRecipe(){
           cost_per_unit:0, category:'Other', owner_id:uid
         }).select().single();
         existing=ni;
-        if(ni) ingredients.push(ni); // add to local cache
+        if(ni){ ingredients.push(ni); queueNewIngredient(ni); } // add to local cache; ask for its price after saving
       }
       if(existing) resolvedRows.push({ingredient_id:existing.id,quantity:row.quantity,unit:row.unit,sort_order:i});
     } else if(row.ingredient_id){
@@ -3040,6 +3127,7 @@ async function saveRecipe(){
   closeOverlay('recipe-overlay');
   await loadAll();
   toast(editingRecipeId?'Recipe updated.':'Recipe saved!');
+  if(npQueue.length)setTimeout(runPriceQueue,400);
 }
 
 async function deleteRecipe(id){
@@ -3194,7 +3282,7 @@ async function saveAllBulkRecipes() {
           const {data:ni} = await sb.from('ingredients').insert({
             name:ri.name.trim(), unit:ri.unit||'oz', cost_per_unit:0, category:'Other', owner_id:uid
           }).select().single();
-          if (ni) { match=ni; ingredients.push(ni); }
+          if (ni) { match=ni; ingredients.push(ni); queueNewIngredient(ni); }
         }
         if (match) resolvedIngrs.push({recipe_id:rid,ingredient_id:match.id,quantity:ri.quantity||1,unit:ri.unit||'oz',sort_order:resolvedIngrs.length});
       }
@@ -3212,6 +3300,7 @@ async function saveAllBulkRecipes() {
   }
 
   btn.textContent = `✓ ${saved} saved`;
+  if(npQueue.length)setTimeout(runPriceQueue,600);
   document.getElementById('bulk-save-title').textContent = `✓ Done! ${saved} of ${bulkExtractedRecipes.length} recipes imported.`;
   await loadAll();
   toast(`✓ ${saved} recipes imported!`);
@@ -4636,7 +4725,7 @@ boot();
 <!-- PRICE: PriceHarbor link or manual -->
 <div class="overlay" id="ph-overlay">
   <div class="modal modal-sm">
-    <div class="modal-header"><div class="modal-title" id="php-title">Price</div><button class="close-btn" onclick="closeOverlay('ph-overlay')">✕</button></div>
+    <div class="modal-header"><div><div id="php-queue" style="display:none;font-size:11px;font-weight:700;color:var(--amber);text-transform:uppercase;letter-spacing:.6px;margin-bottom:2px;"></div><div class="modal-title" id="php-title">Price</div></div><button class="close-btn" onclick="phCloseQueue()">✕</button></div>
     <div id="php-current"></div>
     <div id="php-ph">
       <div class="form-label" style="margin-bottom:6px;">Step 1: Click the matching PriceHarbor item</div>
@@ -4648,14 +4737,23 @@ boot();
         <input class="fi" id="php-factor" type="number" min="0" step="0.01" placeholder="type the number here" oninput="phPreview()">
       </div>
       <div id="php-preview" style="font-size:12.5px;margin:8px 0;"></div>
-      <button class="btn btn-accent" style="width:100%;margin-bottom:16px;" onclick="phLinkSave()">Use this PriceHarbor price</button>
+      <button class="btn btn-accent" id="php-link-btn" style="width:100%;margin-bottom:16px;" onclick="phLinkSave()">Use this PriceHarbor price</button>
     </div>
     <div id="php-upsell" style="display:none;" class="ph-bar ph-up"><div>Want this price to update itself? <strong>PriceHarbor</strong> reads your vendor invoices and keeps it current.</div><a class="btn btn-sm btn-accent" href="https://priceharbor.io/signup?from=kitchenpro" target="_blank" rel="noopener">Try 14 days →</a></div>
-    <div class="form-label" style="margin-bottom:6px;">Or skip PriceHarbor and type your own price per <span id="php-unit2"></span></div>
-    <div style="display:flex;gap:8px;align-items:center;">
-      <input class="fi" id="php-manual" type="number" min="0" step="0.001" style="flex:1;">
-      <span style="font-size:12px;color:var(--text3);">per <span id="php-unit"></span></span>
+    <div class="form-label" style="margin-bottom:6px;" id="php-manual-label">Or type what you pay</div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <input class="fi" id="php-manual" type="number" min="0" step="0.001" style="flex:1;min-width:110px;" oninput="phEstFlag=false;document.getElementById('php-est-note').textContent=''">
+      <span style="font-size:12px;color:var(--text3);">per</span>
+      <select class="fs" id="php-unit-sel" style="width:96px;" onchange="phUnitChange(this.value)"><option value="oz">oz</option><option value="lb">lb</option><option value="g">g</option><option value="kg">kg</option><option value="ml">ml</option><option value="L">L</option><option value="cup">cup</option><option value="tbsp">tbsp</option><option value="tsp">tsp</option><option value="qt">qt</option><option value="gallon">gallon</option><option value="each">each</option><option value="portion">portion</option><option value="bunch">bunch</option><option value="case">case</option></select>
       <button class="btn" onclick="phManualSave()">Save</button>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap;">
+      <button class="btn btn-sm" id="php-est-btn" onclick="phEstimate()">✨ Don't know? Estimate it for me</button>
+      <span id="php-est-note" style="font-size:11.5px;color:var(--amber);"></span>
+    </div>
+    <div id="php-skip-row" style="display:none;margin-top:16px;padding-top:12px;border-top:1px solid var(--border);justify-content:space-between;align-items:center;gap:8px;">
+      <a href="#" onclick="phSkipAll();return false;" style="font-size:12px;color:var(--text3);">Skip the rest</a>
+      <button class="btn btn-sm" onclick="phSkip()">Skip — no price yet →</button>
     </div>
   </div>
 </div>
