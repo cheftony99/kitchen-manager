@@ -1162,8 +1162,13 @@ const PH_WEIGHT_OZ={oz:1,lb:16,g:0.03527,kg:35.274};
 const PH_EACH=new Set(['each','portion','ea']);
 const PH_STOP=new Set(['fresh','grade','the','of','and','with','loose','case','cs','lb','lbs','oz','each','ea','ct','pk','pack','large','xl','jumbo','medium','small','whole','frozen','raw','premium','usda','choice','bulk','bag','box','fc','ks']);
 
-function phTokens(s){return (s||'').toLowerCase().replace(/[^a-z0-9 ]/g,' ').split(/\s+/).filter(w=>w.length>1&&!PH_STOP.has(w)&&!/^\d+$/.test(w)).map(w=>w.replace(/ies$/,'y').replace(/(es|s)$/,''));}
+function phTokens(s){return (s||'').toLowerCase().replace(/[^a-z0-9 ]/g,' ').split(/\s+/).filter(w=>w.length>1&&!PH_STOP.has(w)&&!/^\d+$/.test(w)&&!/^\d+(oz|lb|lbs|ct|g|kg|ml|l|qt|gal|pk)$/.test(w)).map(w=>w.replace(/ies$/,'y').replace(/(es|s)$/,''));}
 function phScore(a,b){const A=new Set(phTokens(a)),B=new Set(phTokens(b));if(!A.size||!B.size)return 0;let n=0;A.forEach(w=>{if(B.has(w))n++;});return n/Math.min(A.size,B.size)*0.7+n/new Set([...A,...B]).size*0.3;}
+function phGoodSuggestion(ingName,phName){
+  const A=new Set(phTokens(ingName)),B=new Set(phTokens(phName));if(!A.size||!B.size)return false;
+  let n=0;A.forEach(w=>{if(B.has(w))n++;});
+  return n>0&&n/B.size>=0.5&&n/A.size>=0.34;
+}
 function phFind(key){return key?phPrices.find(p=>p.key===key)||null:null;}
 function phPick(p){if(!p)return null;if(p.paid&&p.paid.unitPrice!=null)return Object.assign({kind:'invoice'},p.paid);if(p.bestQuote&&p.bestQuote.unitPrice!=null)return Object.assign({kind:'quote'},p.bestQuote);return null;}
 function phUnitWord(u){return u==='$/lb'?'lb':u==='$/ea'?'each':(u||'unit').replace('$/','');}
@@ -1322,15 +1327,17 @@ function openPhPrice(id,e,opts){
 function renderPhCandidates(){
   const ing=phModalIng;if(!ing)return;
   const q=document.getElementById('php-search').value.trim();
+  // Typed search: show anything that matches. Automatic suggestions: only items that share most of their words
+  // with the ingredient (stops "spring mix" being offered for "Acqua Panna Spring Water").
   let list=phPrices.map(p=>({p,s:phScore(q||ing.name,p.name)+(q&&p.name.toLowerCase().includes(q.toLowerCase())?1:0)}))
-    .filter(x=>x.s>0.15).sort((a,b)=>b.s-a.s).slice(0,8);
+    .filter(x=>q?x.s>0.15:phGoodSuggestion(ing.name,x.p.name)).sort((a,b)=>b.s-a.s).slice(0,8);
   document.getElementById('php-link-btn').style.display=list.length?'':'none';
   document.getElementById('php-list').innerHTML=list.length?list.map(({p})=>{
     const pick=phPick(p);const sel=phModalPick&&phModalPick.key===p.key;
     return `<div class="ph-cand${sel?' sel':''}" onclick="phChoose('${encodeURIComponent(p.key)}')">
       <div><div style="font-weight:600">${sel?'✓ ':''}${esc(p.name)}</div><div style="font-size:11px;color:var(--text3)">${pick?esc(pick.vendor||'')+' · '+phDate(pick.date)+(pick.kind==='quote'?' · quote':' · invoice'):''}</div></div>
       <div class="mono">${pick?money(pick.unitPrice)+' '+esc(p.unit||''):'—'}</div></div>`;
-  }).join(''):`<div style="font-size:12px;color:var(--text3);padding:8px 0;">No PriceHarbor items match. Try another word, or type the price below.</div>`;
+  }).join(''):`<div style="font-size:12px;color:var(--text3);padding:8px 0;">No close match in PriceHarbor. Search another word above, or type what you pay below.</div>`;
 }
 function phChoose(k){
   const p=phFind(decodeURIComponent(k));if(!p)return;phModalPick=p;renderPhCandidates();
