@@ -1548,7 +1548,7 @@ async function onSignIn(user){
 }
 
 async function loadSubscription(){
-  const{data}=await sb.from('subscriptions').select('*').eq('user_id',currentUser.id).maybeSingle();
+  const{data}=await sb.from('subscriptions').select('*').eq('user_id',currentUser.id).eq('product','kitchen_manager').order('updated_at',{ascending:false}).limit(1).maybeSingle();
   subscription=data;
   const el=document.getElementById('sub-badge');
   if(!subscription){el.className='sub-badge sub-inactive';el.textContent='No plan';}
