@@ -455,6 +455,7 @@ tr:hover td{background:var(--surface2);}
 
       <div class="panel" id="panel-ingredients">
         <div id="ph-bar"></div>
+        <div id="ingr-chips" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;"></div>
         <input class="search-bar" id="ingr-search" placeholder="Search ingredients..." oninput="renderIngrTable()">
         <div class="card" style="padding:0;"><table><thead><tr><th>Name</th><th>Unit</th><th>Cost/unit</th><th>Price from</th><th>Category</th><th>Supplier</th><th></th><th></th></tr></thead>
         <tbody id="ingr-tbody"></tbody></table></div>
@@ -1253,7 +1254,7 @@ function renderPhBar(){
   const mine=ingredients.filter(i=>i.owner_id===currentUser?.id);
   const linked=mine.filter(i=>i.price_source==='priceharbor').length;
   const missing=mine.filter(isMissingPrice).length, estimated=mine.filter(i=>i.price_source==='estimate'&&!isMissingPrice(i)).length;
-  const gapLine=(missing||estimated)?`<div style="margin-top:3px;">${missing?`<span style="color:var(--red);font-weight:700;">${missing} with no price</span>`:''}${missing&&estimated?' · ':''}${estimated?`<span style="color:var(--amber);font-weight:700;">${estimated} estimated</span>`:''}</div>`:'';
+  const gapLine=(missing||estimated)?`<div style="margin-top:3px;">${missing?`<a href="#" onclick="navToPanel('ingredients');setIngrFilter('missing');return false;" style="color:var(--red);font-weight:700;">${missing} with no price</a>`:''}${missing&&estimated?' · ':''}${estimated?`<a href="#" onclick="navToPanel('ingredients');setIngrFilter('estimate');return false;" style="color:var(--amber);font-weight:700;">${estimated} estimated</a>`:''}</div>`:'';
   const gapBtn=missing?`<button class="btn btn-sm" onclick="priceMissingItems()">Price missing items</button>`:'';
   if(phState==='loading'||phState==='idle'){el.innerHTML=`<div class="ph-bar">Checking PriceHarbor for your latest prices…</div>`;return;}
   if(phState==='ok'){
@@ -2176,15 +2177,39 @@ function clearRecipeFilters(){
 
 
 // ── INGREDIENTS ──
+// Filter chips: All · No price · Estimated · From PriceHarbor · Manual (· Needs review when any)
+let ingrFilter='all';
+const INGR_FILTERS=[
+  ['all','All',()=>true],
+  ['missing','No price',i=>i.owner_id&&isMissingPrice(i)],
+  ['estimate','Estimated',i=>i.price_source==='estimate'&&!isMissingPrice(i)],
+  ['priceharbor','From PriceHarbor',i=>i.price_source==='priceharbor'],
+  ['manual','Manual',i=>i.owner_id&&(i.price_source||'manual')==='manual'&&!isMissingPrice(i)],
+  ['review','Needs review',i=>i.review_status==='needs_review'&&i.owner_id===currentUser?.id],
+];
+function setIngrFilter(k){ingrFilter=k;renderIngrTable();}
+function renderIngrChips(){
+  const el=document.getElementById('ingr-chips');if(!el)return;
+  const colors={missing:'var(--red)',estimate:'var(--amber)',priceharbor:'var(--green)',review:'var(--amber)'};
+  el.innerHTML=INGR_FILTERS.map(([k,label,fn])=>{
+    const n=ingredients.filter(fn).length;
+    if(k==='review'&&!n&&ingrFilter!=='review')return '';
+    const on=ingrFilter===k,c=colors[k]||'var(--text2)';
+    return `<button onclick="setIngrFilter('${k}')" style="font-family:var(--ff);font-size:12px;font-weight:700;padding:5px 12px;border-radius:99px;cursor:pointer;border:1.5px solid ${on?c:'var(--border2)'};background:${on?c:'var(--surface)'};color:${on?'#fff':c};">${label} <span style="opacity:.8;font-weight:600;">${n}</span></button>`;
+  }).join('');
+}
 function renderIngrTable(){
+  renderIngrChips();
   const q=(document.getElementById('ingr-search').value||'').toLowerCase();
-  const isReviewFilter = q === 'review';
+  const isReviewFilter = q === 'review' || ingrFilter==='review';
+  const chip=(INGR_FILTERS.find(x=>x[0]===ingrFilter)||INGR_FILTERS[0])[2];
   const f=ingredients.filter(i=>{
     if (isReviewFilter) return i.review_status === 'needs_review' && i.owner_id === currentUser?.id;
+    if (!chip(i)) return false;
     return i.name.toLowerCase().includes(q)||i.category.toLowerCase().includes(q)||(i.supplier||'').toLowerCase().includes(q);
   });
   const tbody=document.getElementById('ingr-tbody');
-  if(!f.length){tbody.innerHTML=`<tr class="empty-row"><td colspan="8">${isReviewFilter?'No ingredients need review — you\'re all caught up! ✓':'No ingredients found.'}</td></tr>`;return;}
+  if(!f.length){tbody.innerHTML=`<tr class="empty-row"><td colspan="8">${isReviewFilter?'No ingredients need review — you\'re all caught up! ✓':ingrFilter==='missing'?'Every ingredient has a price ✓':ingrFilter==='estimate'?'No estimated prices — everything is real ✓':'No ingredients found.'}</td></tr>`;return;}
   tbody.innerHTML=f.map(i=>{
     const hist = priceHistory.filter(h=>h.ingredient_id===i.id).sort((a,b)=>new Date(a.recorded_at)-new Date(b.recorded_at));
     const hasHist = hist.length > 0;
