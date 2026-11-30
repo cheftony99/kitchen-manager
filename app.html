@@ -3462,7 +3462,9 @@ function biNormalizeRecipe(r) {
     menu_price: !prep && Number(r.menu_price) > 0 ? Number(r.menu_price) : null,
     description: r.description || null, ingredients: ings, steps: (r.steps || []).filter(Boolean).map(String),
     src: r._src || '', page: r._page || null,
-    dupeOf: existing ? existing.id : null, selected: !existing, books: [], open: false,
+    ...(() => { const stub = existing && !recipeIngredients.some(x => x.recipe_id === existing.id) && !recipeComponents.some(x => x.parent_recipe_id === existing.id);
+      return stub ? { fillId: existing.id, dupeOf: null, selected: true, menu_price: !prep && parseFloat(existing.menu_price) > 0 ? parseFloat(existing.menu_price) : (!prep && Number(r.menu_price) > 0 ? Number(r.menu_price) : null) } : { dupeOf: existing ? existing.id : null, selected: !existing }; })(),
+    books: [], open: false,
   };
 }
 
@@ -3574,6 +3576,7 @@ function biRecipesHtml() {
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;padding:0 14px 10px 46px;font-size:11px;">
         ${r.dupeOf ? `<span style="font-weight:700;color:var(--amber)">! Already in KitchenPro — check the box to import a second copy</span>` : ''}
+        ${r.fillId ? `<span style="font-weight:700;color:var(--green)">✓ Fills in your existing menu item “${biHtml(recipes.find(x => x.id === r.fillId)?.name || '')}” (keeps its price)</span>` : ''}
         ${noYield && r.selected ? `<span style="font-weight:700;color:var(--red)">! Prep items need a batch size (e.g. 5 qt) so dishes can cost them</span>` : ''}
         ${est ? `<span style="font-weight:700;color:var(--amber)">! Batch size estimated from the ingredients — not in your file. Check it <button class="btn" style="padding:1px 8px;font-size:11px;margin-left:4px" onclick="bulkExtractedRecipes[${i}].yieldEst=false;renderBulkReview()">✓ Looks right</button></span>` : ''}
         ${!r.ingredients.length ? `<span style="font-weight:700;color:var(--red)">! No ingredients found</span>` : ''}
@@ -3668,14 +3671,22 @@ async function saveAllBulkRecipes() {
     // 2) recipes — prep items first so dishes can link to them
     step('Creating recipes…', 30);
     const ordered = sel.filter(r => r.kind === 'prep').concat(sel.filter(r => r.kind !== 'prep'));
-    const recRows = ordered.map(r => ({ name: r.name, recipe_type: r.kind === 'prep' ? 'component' : 'recipe', category: r.category, servings: r.kind === 'prep' ? 1 : r.servings,
+    const fills = ordered.filter(r => r.fillId), inserts = ordered.filter(r => !r.fillId);
+    const recRows = inserts.map(r => ({ name: r.name, recipe_type: r.kind === 'prep' ? 'component' : 'recipe', category: r.category, servings: r.kind === 'prep' ? 1 : r.servings,
       menu_price: r.kind === 'prep' ? 0 : (r.menu_price || 0), yield_amount: r.kind === 'prep' ? r.yield_amount : null, yield_unit: r.kind === 'prep' ? r.yield_unit : null,
       description: r.description, owner_id: uid, updated_at: now }));
     const recId = new Map();
+    for (const r of fills) {
+      const { error } = await sb.from('recipes').update({ recipe_type: r.kind === 'prep' ? 'component' : 'recipe', category: r.category, servings: r.kind === 'prep' ? 1 : r.servings,
+        ...(r.menu_price ? { menu_price: r.menu_price } : {}), yield_amount: r.kind === 'prep' ? r.yield_amount : null, yield_unit: r.kind === 'prep' ? r.yield_unit : null,
+        description: r.description || recipes.find(x => x.id === r.fillId)?.description || null, updated_at: now }).eq('id', r.fillId);
+      if (error) throw new Error('Could not update ' + r.name + ': ' + error.message);
+      recId.set(r, r.fillId); created.filled = (created.filled || []).concat(r.fillId);
+    }
     for (let i = 0; i < recRows.length; i += 100) {
       const { data, error } = await sb.from('recipes').insert(recRows.slice(i, i + 100)).select('id');
       if (error) throw new Error('Could not create recipes: ' + error.message);
-      data.forEach((d, j) => { recId.set(ordered[i + j], d.id); created.recipes.push(d.id); });
+      data.forEach((d, j) => { recId.set(inserts[i + j], d.id); created.recipes.push(d.id); });
       step(`Creating recipes… ${Math.min(i + 100, recRows.length)} of ${recRows.length}`, 30 + 30 * Math.min(i + 100, recRows.length) / recRows.length);
     }
     const impPrepId = new Map(); ordered.forEach(r => { if (r.kind === 'prep') impPrepId.set(biKey(r.name), recId.get(r)); });
@@ -3714,13 +3725,14 @@ async function saveAllBulkRecipes() {
     step(`✓ Done — ${ordered.length} recipes imported`, 100);
     await loadAll();
     const unpriced = created.ingredients.length;
-    BI.lastIds = created.recipes.slice();
+    BI.lastIds = created.recipes.concat(created.filled || []);
     biDone(ordered.length, unpriced, RC.length);
     toast(`✓ ${ordered.length} recipes imported!`);
   } catch (err) {
     console.error('bulk save', err);
     // undo a half-finished import so you can simply try again
     if (created.recipes.length) await sb.from('recipes').delete().in('id', created.recipes);
+    if (created.filled?.length) { await sb.from('recipe_ingredients').delete().in('recipe_id', created.filled); await sb.from('recipe_components').delete().in('parent_recipe_id', created.filled); await sb.from('recipe_steps').delete().in('recipe_id', created.filled); }
     if (created.ingredients.length) await sb.from('ingredients').delete().in('id', created.ingredients);
     await loadAll();
     btn.disabled = false; btn.textContent = `Save ${sel.length} recipes`; box.style.display = 'none';
@@ -3821,7 +3833,7 @@ function orgRows() {
   rows = rows.filter(({ r, d }) => (!ORG.only || ORG.only.has(r.id)) && (!q || d.name.toLowerCase().includes(q))
     && (!ORG.fKind || d.kind === ORG.fKind)
     && (!ORG.fBook || (ORG.fBook === '__none' ? !d.books.size : d.books.has(ORG.fBook)))
-    && (!ORG.fFlag || (ORG.fFlag === 'changed' ? orgDiff(r).length : ORG.fFlag === 'ai' ? ORG.aiCells.get(r.id)?.size : orgFlags(r, d).length)));
+    && (!ORG.fFlag || (ORG.fFlag === 'noingr' ? (!recipeIngredients.some(x => x.recipe_id === r.id) && !recipeComponents.some(x => x.parent_recipe_id === r.id)) : ORG.fFlag === 'changed' ? orgDiff(r).length : ORG.fFlag === 'ai' ? ORG.aiCells.get(r.id)?.size : orgFlags(r, d).length)));
   const s = ORG.sort;
   rows.sort((a, b) => s === 'kind' ? (a.d.kind.localeCompare(b.d.kind) || a.d.name.localeCompare(b.d.name))
     : s === 'category' ? (a.d.category.localeCompare(b.d.category) || a.d.name.localeCompare(b.d.name))
@@ -3843,7 +3855,7 @@ function renderOrganize() {
     <input class="search-bar" placeholder="Search recipes…" value="${esc(ORG.q)}" oninput="ORG.q=this.value;renderOrganize();const e=document.getElementById('org-q');e.focus();e.setSelectionRange(e.value.length,e.value.length)" style="flex:1;min-width:170px;margin:0;" id="org-q">
     ${sel([['', 'All types'], ['menu', 'Menu items'], ['prep', 'Prep items']], ORG.fKind, "ORG.fKind=this.value;renderOrganize()")}
     ${sel([['', 'All books'], ['__none', 'Not in a book']].concat(recipeBooks.map(b => [b.id, b.icon + ' ' + b.name])), ORG.fBook, "ORG.fBook=this.value;renderOrganize()")}
-    ${sel([['', 'Show all'], ['flags', '! Needs attention'], ['ai', '✨ AI suggested'], ['changed', 'Unsaved changes']], ORG.fFlag, "ORG.fFlag=this.value;renderOrganize()")}
+    ${sel([['', 'Show all'], ['flags', '! Needs attention'], ['noingr', 'No ingredients yet'], ['ai', '✨ AI suggested'], ['changed', 'Unsaved changes']], ORG.fFlag, "ORG.fFlag=this.value;renderOrganize()")}
     ${sel([['name', 'Sort: Name'], ['kind', 'Sort: Type'], ['category', 'Sort: Category'], ['flags', 'Sort: Needs attention']], ORG.sort, "ORG.sort=this.value;renderOrganize()")}
   </div>
   <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;padding:10px 12px;border-radius:12px;background:rgba(107,79,160,.08);border:1px solid rgba(107,79,160,.25);">
@@ -4021,7 +4033,8 @@ function mpRenderStart(msg) {
       <button class="btn" onclick="mpLink()">🔗 Website or Google Doc link</button>
       <button class="btn" onclick="mpPaste()">📋 Paste menu text</button>
     </div>
-    <div id="mp-tray"></div>`;
+    <div id="mp-tray"></div>
+    ${(() => { try { const L = JSON.parse(localStorage.getItem('kp_last_menu_' + currentUser.id) || 'null'); return L && L.items?.length ? `<div style="margin-top:14px;padding:10px 12px;border-radius:10px;background:var(--surface2);display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span style="flex:1;font-size:13px">Last menu read: <b>${L.items.length} items</b> · ${new Date(L.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</span><button class="btn btn-accent" onclick="mpOpenLast()">Open it again →</button></div>` : ''; } catch (e) { return ''; } })()}`;
   mpRenderTray();
 }
 function mpRenderTray() {
@@ -4055,6 +4068,10 @@ function mpRunPhotos() {
   const t = MP.tray, parts = [];
   for (let i = 0; i < t.length; i++) parts.push({ images: [{ base64: t[i].base64, mediaType: t[i].mediaType }], part: t.length > 1 ? `photo ${i + 1} of ${t.length}` : undefined });
   mpRun(parts);
+}
+function mpOpenLast() {
+  try { const L = JSON.parse(localStorage.getItem('kp_last_menu_' + currentUser.id) || 'null'); if (L && L.items) { mpLoadItems(L.items, false); return; } } catch (e) {}
+  toast('No saved menu read found.', 'err');
 }
 function mpLink() {
   const u = prompt('Paste the link to your menu (your website menu page, a PDF link, or a Google Doc shared as "Anyone with the link"):');
@@ -4097,9 +4114,17 @@ async function mpRun(parts) {
     const d = { items: all, truncated };
     if (!all.length) { mpRenderStart(errs[0] || 'No priced items found on that menu.'); return; }
     if (errs.length) toast(`${errs.length} part${errs.length > 1 ? 's' : ''} of the menu could not be read — ${errs[0]}`, 'err');
-    MP.tray = [];
+    try { localStorage.setItem('kp_last_menu_' + currentUser.id, JSON.stringify({ at: Date.now(), items: all })); } catch (e) {}
+    mpLoadItems(all, d.truncated);
+  } catch (e) { MP.busy = false; mpRenderStart(e.message); }
+}
+function mpLoadItems(items, truncated) {
+  MP.tray = [];
+  const recs = recipes.filter(r => r.owner_id === currentUser.id).map(r => ({ id: r.id, name: r.name, kind: isPrep(r) ? 'prep' : 'menu', price: parseFloat(r.menu_price) || null }));
+  items = JSON.parse(JSON.stringify(items));
+  items.forEach(x => { if (x.recipe_id && !recipes.some(r => r.id === x.recipe_id)) x.recipe_id = null; });
     const taken = new Set();
-    MP.items = d.items.map(x => {
+    MP.items = items.map(x => {
       let rid = x.recipe_id;
       if (!rid) { // local fallback for near-identical names
         let best = null, bs = 0; for (const rc of recs) { if (rc.kind === 'prep') continue; const s = biJac(x.name, rc.name); if (s > bs) { bs = s; best = rc.id; } }
@@ -4112,9 +4137,8 @@ async function mpRun(parts) {
       if (rid && taken.has(rid)) { item.on = false; item.dupe = true; } else if (rid) taken.add(rid);
       return item;
     }).filter(Boolean);
-    if (d.truncated) toast('Part of the menu was very long — a few items may be missing. Check the list.', 'err');
-    mpRenderReview();
-  } catch (e) { MP.busy = false; mpRenderStart(e.message); }
+    if (truncated) toast('Part of the menu was very long — a few items may be missing. Check the list.', 'err');
+  mpRenderReview();
 }
 function mpCatFor(section) {
   const s = String(section || '').toLowerCase();
@@ -4157,9 +4181,10 @@ function mpRenderReview() {
     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
       <div style="flex:1;min-width:220px;font-size:13px;color:var(--text2)"><b style="font-size:15px;color:var(--text)">${MP.items.length} menu items</b> · ${nMatch} matched to recipes · ${MP.items.length - nMatch} not matched</div>
       <button class="btn" onclick="MP.items.forEach(x=>{if(x.rid&&!x.dupe)x.on=true});mpRenderReview()">Check all matched</button>
+      ${MP.items.some(x => !x.rid && !x.create) ? `<button class="btn btn-accent" onclick="MP.items.forEach(x=>{if(!x.rid){x.create=true;x.on=true}});mpRenderReview()">+ Add all ${MP.items.filter(x => !x.rid && !x.create).length} unmatched as menu items</button>` : ''}
       <button class="btn" onclick="mpRenderStart()">← Different menu</button>
     </div>
-    <div style="font-size:12px;color:var(--text3);margin-bottom:8px">Amber = AI wasn't sure — check the recipe. Unmatched items: pick the recipe, create it as a new dish (you'll add ingredients later), or leave them off.</div>
+    <div style="font-size:12px;color:var(--text3);margin-bottom:8px">Amber = AI wasn't sure — check the recipe. Unmatched items: pick the recipe, or add them as menu items now (name + price, no ingredients yet). When you later import that dish's recipe, its ingredients fill into the same item.</div>
     <div style="max-height:56vh;overflow:auto;border:1px solid var(--border);border-radius:12px">
       <table style="width:100%;border-collapse:collapse"><thead><tr>${['', 'On the menu', 'Price', '', 'Your recipe', 'Menu price', 'Food cost'].map(h => `<th style="text-align:left;font-size:11px;text-transform:uppercase;letter-spacing:.4px;color:var(--text3);padding:8px;border-bottom:2px solid var(--border);position:sticky;top:0;background:var(--surface)">${h}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>
     ${unpricedRecipes.length ? `<div style="font-size:12px;color:var(--amber);font-weight:700;margin-top:8px">! ${unpricedRecipes.length} menu recipe${unpricedRecipes.length > 1 ? 's' : ''} still without a price and not on this menu: ${unpricedRecipes.slice(0, 8).map(r => esc(r.name)).join(', ')}${unpricedRecipes.length > 8 ? '…' : ''}</div>` : ''}
@@ -4189,7 +4214,7 @@ async function mpSave() {
   await loadAll();
   closeOverlay('menu-overlay');
   if (bad) toast(`Updated ${ok + made}, but ${bad} failed — try again.`, 'err');
-  else toast(`✓ ${ok} menu price${ok === 1 ? '' : 's'} updated${made ? ` · ${made} new dish${made > 1 ? 'es' : ''} created (add their ingredients)` : ''}.`);
+  else toast('✓ ' + [ok ? `${ok} menu price${ok === 1 ? '' : 's'} updated` : '', made ? `${made} menu item${made > 1 ? 's' : ''} added — see them in Organize → “No ingredients yet”` : ''].filter(Boolean).join(' · '));
   if (document.getElementById('panel-organize')?.classList.contains('active')) renderOrganize();
 }
 
