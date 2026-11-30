@@ -4524,25 +4524,54 @@ function getBookBadges(recipeId) {
   return books.map(b=>`<span style="background:${b.color}22;color:${b.color};border:1px solid ${b.color}44;font-size:10px;padding:2px 8px;border-radius:99px;font-weight:700;">${b.icon} ${esc(b.name)}</span>`).join(' ');
 }
 
+let atbRecipeId = null;
 function openAddToBookModal(recipeId) {
+  atbRecipeId = recipeId;
   const r = recipes.find(x=>x.id===recipeId);
-  document.getElementById('atb-title').textContent = 'Add to book';
+  document.getElementById('atb-title').textContent = 'Add to books';
   document.getElementById('atb-recipe-name').textContent = 'Recipe: ' + (r?.name||'');
-  const currentBookIds = recipeBookItems.filter(x=>x.recipe_id===recipeId).map(x=>x.book_id);
-  document.getElementById('atb-books-list').innerHTML = recipeBooks.map(book=>{
-    const inBook = currentBookIds.includes(book.id);
-    return `<div style="display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--border);">
-      <div style="display:flex;align-items:center;gap:8px;">
-        <span style="font-size:18px;">${book.icon}</span>
-        <span style="font-size:13px;color:var(--text);">${book.name}</span>
-      </div>
-      ${inBook
-        ? `<button onclick="removeFromBook('${book.id}','${recipeId}')" style="font-size:11px;background:var(--red-dim);color:var(--red);border:1px solid var(--red-dim);padding:3px 10px;border-radius:99px;cursor:pointer;font-family:var(--ff);">Remove</button>`
-        : `<button onclick="addToBook('${book.id}','${recipeId}')" style="font-size:11px;background:var(--green-dim);color:var(--green);border:1px solid var(--green-dim);padding:3px 10px;border-radius:99px;cursor:pointer;font-family:var(--ff);">+ Add</button>`
-      }
-    </div>`;
-  }).join('') || '<div style="color:var(--text3);font-size:13px;">No books yet.</div>';
+  renderAtbList();
   document.getElementById('add-to-book-overlay').classList.add('open');
+}
+
+function renderAtbList() {
+  const recipeId = atbRecipeId;
+  const currentBookIds = recipeBookItems.filter(x=>x.recipe_id===recipeId).map(x=>x.book_id);
+  const n = currentBookIds.filter(id=>recipeBooks.some(b=>b.id===id)).length;
+  const head = recipeBooks.length
+    ? `<div style="font-size:12px;color:var(--text3);margin-bottom:6px;">Tap to select — a recipe can be in several books. <b style="color:var(--green);">${n ? `In ${n} book${n>1?'s':''}` : 'Not in any book yet'}</b></div>`
+    : '';
+  document.getElementById('atb-books-list').innerHTML = head + (recipeBooks.map(book=>{
+    const on = currentBookIds.includes(book.id);
+    return `<div role="checkbox" aria-checked="${on}" tabindex="0" onclick="atbToggle('${book.id}')" onkeydown="if(event.key===' '||event.key==='Enter'){event.preventDefault();atbToggle('${book.id}')}"
+      style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;margin:6px 0;border-radius:10px;cursor:pointer;
+      border:2px solid ${on?'var(--green)':'var(--border)'};background:${on?'var(--green-dim)':'transparent'};transition:background .15s,border-color .15s;">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <span style="width:22px;height:22px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;flex:none;
+          border:2px solid ${on?'var(--green)':'var(--text3)'};background:${on?'var(--green)':'transparent'};color:#fff;font-size:14px;font-weight:800;">${on?'✓':''}</span>
+        <span style="font-size:18px;">${book.icon}</span>
+        <span style="font-size:14px;color:var(--text);font-weight:${on?'700':'400'};">${esc(book.name)}</span>
+      </div>
+      <span style="font-size:11px;font-weight:700;padding:3px 10px;border-radius:99px;white-space:nowrap;
+        ${on?'background:var(--green);color:#fff;':'background:var(--surface2);color:var(--text3);'}">${on?'✓ Added':'+ Add'}</span>
+    </div>`;
+  }).join('') || '<div style="color:var(--text3);font-size:13px;">No books yet.</div>');
+}
+
+async function atbToggle(bookId) {
+  const recipeId = atbRecipeId;
+  if (!recipeId) return;
+  const on = recipeBookItems.some(x=>x.book_id===bookId && x.recipe_id===recipeId);
+  // instant visual feedback, then save
+  if (on) recipeBookItems = recipeBookItems.filter(x=>!(x.book_id===bookId && x.recipe_id===recipeId));
+  else recipeBookItems = recipeBookItems.concat([{book_id:bookId, recipe_id:recipeId}]);
+  renderAtbList();
+  const { error } = on
+    ? await sb.from('recipe_book_items').delete().eq('book_id',bookId).eq('recipe_id',recipeId)
+    : await sb.from('recipe_book_items').upsert({book_id:bookId, recipe_id:recipeId}, {onConflict:'book_id,recipe_id', ignoreDuplicates:true});
+  if (error) { toast('Could not save — please try again.'); }
+  await loadAll();
+  if (document.getElementById('add-to-book-overlay').classList.contains('open')) renderAtbList();
 }
 
 // ── RECIPE BOOKS ──
