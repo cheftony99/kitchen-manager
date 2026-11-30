@@ -22,7 +22,8 @@ const TOOL = {
             kind: { type: 'string', enum: ['menu', 'prep'], description: 'menu = a dish sold to guests; prep = a batch item used inside other recipes (sauces, dressings, stocks, rubs, doughs, marinades, pickles, compound butters, etc.)' },
             category: { type: 'string', enum: ['Starter', 'Main', 'Dessert', 'Beverage', 'Side', 'Special'] },
             servings: { type: 'number', description: 'Portions this recipe makes (menu items). Use 1 if it is a single plate. 0 if not stated.' },
-            yield_amount: { type: ['number', 'null'], description: 'For prep items: batch yield amount if printed (e.g. 5 for "yield 5 qt"), else null' },
+            yield_amount: { type: ['number', 'null'], description: 'For prep items: batch yield amount. Use the printed yield if there is one; otherwise ESTIMATE it from the ingredient quantities (see rules) and set yield_estimated true.' },
+            yield_estimated: { type: 'boolean', description: 'true if yield_amount was estimated rather than printed' },
             yield_unit: { type: ['string', 'null'], description: 'Unit of the batch yield, one of: oz, lb, g, kg, cup, qt, gal, L, ml, portion, each — else null' },
             menu_price: { type: ['number', 'null'], description: 'Menu/selling price ONLY if printed in the document. Never estimate. Otherwise null.' },
             description: { type: ['string', 'null'] },
@@ -72,7 +73,7 @@ Deno.serve(async (req) => {
     const KEY = Deno.env.get('ANTHROPIC_API_KEY');
     if (!KEY) return json({ error: 'AI is not configured' }, 500);
     const body = await req.json();
-    const { base64, mediaType = 'application/pdf', chunk, ingredientList, images, url } = body || {};
+    const { base64, mediaType = 'application/pdf', chunk, ingredientList, images, url, fileName } = body || {};
     let { text } = body || {};
     // Google Doc link: read it server-side (the doc must be shared "Anyone with the link").
     if (url) {
@@ -107,12 +108,17 @@ Deno.serve(async (req) => {
     const prompt = `You are reading a restaurant's recipe export (a professional kitchen's recipe system, binder, or recipe card).
 Extract every complete recipe in this ${imgs.length ? (imgs.length > 1 ? 'set of photos (a recipe may continue from one photo to the next — combine it into one recipe)' : 'photo (it may be a phone picture of a recipe card, page or screen — read it carefully even if it is at an angle)') : text ? 'text' : mediaType === 'application/pdf' ? 'PDF excerpt' : 'image'} by calling save_recipes.
 ${chunk?.textPart ? textRule : overlapRule + contRule}
+${fileName ? `File name: "${String(fileName).slice(0, 120)}"${/prep/i.test(String(fileName)) ? ' — this looks like a PREP recipe book: treat every recipe as kind "prep" unless it is clearly a plated dish sold to guests.' : ''}` : ''}
 Rules:
 - Copy quantities exactly; never invent ingredients, quantities, or prices.
 - menu_price only if a selling/menu price is printed. Food cost or plate cost is NOT a menu price.
 - kind "prep" for batch items used in other dishes (sauce, dressing, stock, rub, dough, brine, marinade, aioli, pickle, base, mix). kind "menu" for plated/sold dishes.
 - When a menu recipe lists a prep item as an ingredient (e.g. "2 oz Caesar dressing"), keep it as an ingredient line with its quantity and unit.
 - Ingredient names: plain and consistent across recipes (singular, no brand unless important, no quantities). Put cutting/prep words in "prep".
+- Prep items need a batch yield. If one is printed ("Total Yield", "Yield", "Makes", "Batch"), use it exactly. If not, estimate it from the ingredients:
+  liquids/purées/soups/sauces → total volume in qt or gal (water and stock count fully; allow for reduction when the method reduces or simmers long);
+  dry mixes/rubs/breadings → total weight in lb (or cups for small batches); counted items (meatballs, croutons portions) → each when the method gives a count.
+  Round to a sensible kitchen number (e.g. 5 qt, 1.5 gal, 3 lb) and set yield_estimated true.
 - Skip cover pages, tables of contents, and indexes.
 - If there are no recipes, return an empty list.
 ${ingredientList ? `\nThe kitchen already stocks these ingredients — reuse these exact names when it is clearly the same item:\n${String(ingredientList).slice(0, 12000)}` : ''}`;

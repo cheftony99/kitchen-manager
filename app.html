@@ -3343,7 +3343,7 @@ async function startBulkImport(files, pastedText, gdocUrl) {
         try { src = await PDFLib.PDFDocument.load(bytes, { ignoreEncryption: true }); }
         catch { throw new Error(`Could not open "${f.name}" — is it a password-protected PDF?`); }
         const n = src.getPageCount();
-        if (n <= BI_CHUNK) { BI.jobs.push({ label: `${f.name}`, base64: biB64(bytes), mediaType: 'application/pdf', chunk: { index: 0, pages: n, isLast: true } }); continue; }
+        if (n <= BI_CHUNK) { BI.jobs.push({ label: `${f.name}`, fileName: f.name, base64: biB64(bytes), mediaType: 'application/pdf', chunk: { index: 0, pages: n, isLast: true } }); continue; }
         let idx = 0;
         for (let s = 0; s < n; s += BI_CHUNK - 1) {
           const e = Math.min(s + BI_CHUNK, n), isLast = e >= n;
@@ -3351,7 +3351,7 @@ async function startBulkImport(files, pastedText, gdocUrl) {
           const pgs = await out.copyPages(src, Array.from({ length: e - s }, (_, i) => s + i));
           pgs.forEach(p => out.addPage(p));
           const b = await out.save();
-          BI.jobs.push({ label: `${f.name} · pages ${s + 1}–${e}`, base64: biB64(b), mediaType: 'application/pdf', chunk: { index: idx++, pages: e - s, isLast }, firstPage: s + 1 });
+          BI.jobs.push({ label: `${f.name} · pages ${s + 1}–${e}`, fileName: f.name, base64: biB64(b), mediaType: 'application/pdf', chunk: { index: idx++, pages: e - s, isLast }, firstPage: s + 1 });
           if (isLast) break;
         }
       } else {
@@ -3372,7 +3372,7 @@ async function startBulkImport(files, pastedText, gdocUrl) {
       const j = next++, job = BI.jobs[j];
       for (let attempt = 1; attempt <= 3; attempt++) {
         try {
-          const r = await fetch(`${SB_URL}/functions/v1/parse-recipe-bulk`, { method: 'POST', headers, body: JSON.stringify({ base64: job.base64, mediaType: job.mediaType, text: job.text, images: job.images, chunk: job.chunk, ingredientList: ingrList }) });
+          const r = await fetch(`${SB_URL}/functions/v1/parse-recipe-bulk`, { method: 'POST', headers, body: JSON.stringify({ base64: job.base64, mediaType: job.mediaType, text: job.text, images: job.images, chunk: job.chunk, fileName: job.fileName, ingredientList: ingrList }) });
           const d = await r.json().catch(() => ({}));
           if (!r.ok) { if ((d.retry || r.status >= 500) && attempt < 3) { await new Promise(ok => setTimeout(ok, 2500 * attempt)); continue; } throw new Error(d.error || `Error ${r.status}`); }
           results[j] = (d.recipes || []).map(x => ({ ...x, _src: job.label, _page: job.firstPage && x.page ? job.firstPage + x.page - 1 : null }));
@@ -3439,6 +3439,7 @@ function biNormalizeRecipe(r) {
     name: String(r.name).trim(), kind: prep ? 'prep' : 'menu', category: r.category || (prep ? 'Side' : 'Main'),
     servings: prep ? 1 : Math.max(1, Math.round(Number(r.servings) || 1)),
     yield_amount: prep && Number(r.yield_amount) > 0 ? Number(r.yield_amount) : null,
+    yieldEst: !!(prep && r.yield_estimated && Number(r.yield_amount) > 0),
     yield_unit: prep && yu && yu !== 'each' ? yu : (prep && yu === 'each' ? 'each' : null),
     menu_price: !prep && Number(r.menu_price) > 0 ? Number(r.menu_price) : null,
     description: r.description || null, ingredients: ings, steps: (r.steps || []).filter(Boolean).map(String),
@@ -3509,7 +3510,7 @@ function renderBulkReview() {
   const nNew = ents.filter(e => e.status === 'new').length, nCheck = ents.filter(e => e.status === 'check').length;
   document.getElementById('bulk-review-title').textContent = `${R.length} recipe${R.length !== 1 ? 's' : ''} found`;
   document.getElementById('bulk-review-sub').innerHTML =
-    `${R.length - nPrep} menu items · ${nPrep} prep items${nDupe ? ` · <b style="color:var(--amber)">${nDupe} already in KitchenPro (unchecked)</b>` : ''}`;
+    `${R.length - nPrep} menu items · ${nPrep} prep items${(() => { const n = R.filter(r => r.selected && r.kind === 'prep' && r.yieldEst).length; return n ? ` · <b style="color:var(--amber)">${n} estimated batch size${n > 1 ? 's' : ''} to check</b>` : ''; })()}${nDupe ? ` · <b style="color:var(--amber)">${nDupe} already in KitchenPro (unchecked)</b>` : ''}`;
   const btn = document.getElementById('bulk-save-btn');
   btn.textContent = `Save ${sel.length} recipe${sel.length !== 1 ? 's' : ''}`; btn.disabled = !sel.length;
 
@@ -3520,10 +3521,11 @@ function renderBulkReview() {
     <span style="flex:1"></span>
     ${BI.tab === 'recipes' ? `<label style="font-size:12px;color:var(--text3);display:flex;align-items:center;gap:6px;">Add selected to book
       <select class="fs" style="width:auto;padding:4px 8px;" onchange="BI.bookAll=this.value">${['<option value="">— none —</option>'].concat(recipeBooks.map(b => `<option value="${b.id}" ${BI.bookAll === b.id ? 'selected' : ''}>${b.icon} ${biHtml(b.name)}</option>`)).join('')}</select></label>
-      <button class="btn" onclick="biSelectAll(true)">Select all</button><button class="btn" onclick="biSelectAll(false)">Select none</button>` : ''}
+      <button class="btn" onclick="biAllKind('prep')">All → Prep</button><button class="btn" onclick="biAllKind('menu')">All → Menu</button><button class="btn" onclick="biSelectAll(true)">Select all</button><button class="btn" onclick="biSelectAll(false)">Select none</button>` : ''}
   </div>`;
   document.getElementById('bulk-recipe-cards').innerHTML = failed + tabs + (BI.tab === 'recipes' ? biRecipesHtml() : biIngredientsHtml(ents));
 }
+function biAllKind(k) { bulkExtractedRecipes.forEach(r => { if (r.selected) { r.kind = k; if (k === 'prep') { r.servings = 1; r.menu_price = null; } } }); biBuildMap(); renderBulkReview(); }
 function biSelectAll(v) { bulkExtractedRecipes.forEach(r => r.selected = v); renderBulkReview(); }
 
 function biRecipesHtml() {
@@ -3532,6 +3534,8 @@ function biRecipesHtml() {
   return bulkExtractedRecipes.map((r, i) => {
     const prep = r.kind === 'prep';
     const noYield = prep && !(r.yield_amount > 0 && r.yield_unit);
+    const est = prep && !noYield && r.yieldEst;
+    const estCss = est ? 'border:2px solid var(--amber);background:var(--amber-dim);' : '';
     const sts = r.ingredients.map(li => biStatusOf(biKey(li.name)));
     const nNew = sts.filter(s => s === 'new').length, nChk = sts.filter(s => s === 'check').length;
     const border = !r.selected ? 'var(--border)' : (noYield || !r.ingredients.length ? 'var(--red)' : 'var(--green)');
@@ -3544,8 +3548,8 @@ function biRecipesHtml() {
           <option value="menu" ${!prep ? 'selected' : ''}>Menu item</option><option value="prep" ${prep ? 'selected' : ''}>Prep item</option></select>
         <select class="fs" style="width:auto;padding:6px 8px;" onchange="bulkExtractedRecipes[${i}].category=this.value">${cats.map(c => `<option ${c === r.category ? 'selected' : ''}>${c}</option>`).join('')}</select>
         ${prep
-          ? `<span style="font-size:12px;color:var(--text3)">Batch</span><input class="fi${noYield ? ' field-err' : ''}" type="number" min="0" step="0.01" value="${r.yield_amount ?? ''}" placeholder="5" style="width:70px;padding:6px;" onchange="bulkExtractedRecipes[${i}].yield_amount=parseFloat(this.value)||null;renderBulkReview()">
-             <select class="fs${noYield ? ' field-err' : ''}" style="width:auto;padding:6px;" onchange="bulkExtractedRecipes[${i}].yield_unit=this.value||null;renderBulkReview()">${units.map(u => `<option value="${u}" ${u === (r.yield_unit || '') ? 'selected' : ''}>${u || 'unit'}</option>`).join('')}</select>`
+          ? `<span style="font-size:12px;color:var(--text3)">Batch</span><input class="fi${noYield ? ' field-err' : ''}" type="number" min="0" step="0.01" value="${r.yield_amount ?? ''}" placeholder="5" style="width:70px;padding:6px;${estCss}" onchange="bulkExtractedRecipes[${i}].yield_amount=parseFloat(this.value)||null;bulkExtractedRecipes[${i}].yieldEst=false;renderBulkReview()">
+             <select class="fs${noYield ? ' field-err' : ''}" style="width:auto;padding:6px;${estCss}" onchange="bulkExtractedRecipes[${i}].yield_unit=this.value||null;bulkExtractedRecipes[${i}].yieldEst=false;renderBulkReview()">${units.map(u => `<option value="${u}" ${u === (r.yield_unit || '') ? 'selected' : ''}>${u || 'unit'}</option>`).join('')}</select>`
           : `<span style="font-size:12px;color:var(--text3)">Serves</span><input class="fi" type="number" min="1" value="${r.servings}" style="width:60px;padding:6px;" onchange="bulkExtractedRecipes[${i}].servings=Math.max(1,parseInt(this.value)||1)">
              <span style="font-size:12px;color:var(--text3)">Price $</span><input class="fi" type="number" min="0" step="0.01" value="${r.menu_price ?? ''}" placeholder="—" style="width:76px;padding:6px;" onchange="bulkExtractedRecipes[${i}].menu_price=parseFloat(this.value)||null">`}
         <button class="btn" style="padding:5px 10px;" onclick="bulkExtractedRecipes[${i}].open=!bulkExtractedRecipes[${i}].open;renderBulkReview()">${r.open ? '▲' : '▼'} ${r.ingredients.length} ingr · ${r.steps.length} steps</button>
@@ -3553,6 +3557,7 @@ function biRecipesHtml() {
       <div style="display:flex;gap:6px;flex-wrap:wrap;padding:0 14px 10px 46px;font-size:11px;">
         ${r.dupeOf ? `<span style="font-weight:700;color:var(--amber)">! Already in KitchenPro — check the box to import a second copy</span>` : ''}
         ${noYield && r.selected ? `<span style="font-weight:700;color:var(--red)">! Prep items need a batch size (e.g. 5 qt) so dishes can cost them</span>` : ''}
+        ${est ? `<span style="font-weight:700;color:var(--amber)">! Batch size estimated from the ingredients — not in your file. Check it <button class="btn" style="padding:1px 8px;font-size:11px;margin-left:4px" onclick="bulkExtractedRecipes[${i}].yieldEst=false;renderBulkReview()">✓ Looks right</button></span>` : ''}
         ${!r.ingredients.length ? `<span style="font-weight:700;color:var(--red)">! No ingredients found</span>` : ''}
         ${nChk ? `<span style="font-weight:700;color:var(--amber)">${nChk} ingredient match${nChk > 1 ? 'es' : ''} to check</span>` : ''}
         ${nNew ? `<span style="color:#2c6e9b;font-weight:600">${nNew} new ingredient${nNew > 1 ? 's' : ''}</span>` : ''}
