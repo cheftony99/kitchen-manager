@@ -183,8 +183,18 @@ tr:hover td{background:var(--surface2);}
 .auth-err.show{display:block;}
 .auth-ok{background:var(--green-dim);color:var(--green);font-size:12px;padding:8px 12px;border-radius:var(--rsm);margin-bottom:12px;display:none;}
 .auth-ok.show{display:block;}
-.toast{position:fixed;bottom:22px;right:22px;background:var(--surface);border:1px solid var(--border);border-radius:var(--rsm);padding:11px 16px;font-size:13px;color:var(--text);z-index:999;transform:translateY(70px);opacity:0;transition:all .22s;pointer-events:none;}
+.toast{position:fixed;bottom:22px;right:22px;display:flex;align-items:center;gap:12px;max-width:440px;min-width:260px;background:var(--surface);border:1px solid var(--border);border-left:6px solid var(--text3);border-radius:12px;padding:14px 18px;font-size:14px;font-weight:600;line-height:1.35;color:var(--text);z-index:999;transform:translateY(90px);opacity:0;transition:transform .22s,opacity .22s;pointer-events:none;box-shadow:0 10px 30px rgba(0,0,0,.18);}
 .toast.show{transform:translateY(0);opacity:1;}
+.toast .t-ic{flex:none;width:26px;height:26px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;color:#fff;font-size:15px;font-weight:900;background:var(--text3);}
+.toast.ok{border-left-color:var(--green);background:linear-gradient(0deg,var(--green-dim),var(--green-dim)),var(--surface);}
+.toast.ok .t-ic{background:var(--green);}
+.toast.err{border-left-color:var(--red);background:linear-gradient(0deg,var(--red-dim),var(--red-dim)),var(--surface);color:var(--red);}
+.toast.err .t-ic{background:var(--red);}
+.toast.err.show{animation:tshake .4s ease 1;}
+@keyframes tshake{0%,100%{transform:translateX(0)}20%,60%{transform:translateX(-7px)}40%,80%{transform:translateX(7px)}}
+.field-err{border-color:var(--red)!important;box-shadow:0 0 0 3px var(--red-dim)!important;}
+.field-err-msg{display:flex;align-items:center;gap:7px;margin-top:6px;color:var(--red);font-size:12.5px;font-weight:700;}
+.field-err-msg::before{content:'!';flex:none;width:17px;height:17px;border-radius:50%;background:var(--red);color:#fff;display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:900;}
 ::-webkit-scrollbar{width:5px;}::-webkit-scrollbar-track{background:transparent;}::-webkit-scrollbar-thumb{background:var(--surface3);border-radius:3px;}
 @media print{
   .sidebar,.topbar,.topbar-actions,nav,.brand,.sidebar-foot,
@@ -1366,7 +1376,7 @@ async function phLinkSave(){
   const factor=parseFloat(document.getElementById('php-factor').value)||0;
   const{pick,cost}=phCostFor(ing,p,factor);
   if(!pick){toast('That item has no price yet in PriceHarbor');return;}
-  if(cost==null){toast('Enter the unit conversion first');return;}
+  if(cost==null){flagField('php-factor','Enter the unit conversion first.');return;}
   await phApplyLink(ing,p,pick,cost,factor);
   closeOverlay('ph-overlay');renderAll();toast('✓ '+ing.name+' now priced from PriceHarbor');phNext();
 }
@@ -1387,7 +1397,7 @@ async function phUnlink(){
 async function phManualSave(){
   const ing=phModalIng;if(!ing)return;
   const v=parseFloat(document.getElementById('php-manual').value);
-  if(!(v>=0)){toast('Enter a price');return;}
+  if(!(v>=0)){flagField('php-manual','Enter what you pay.');return;}
   const old=parseFloat(ing.cost_per_unit)||0,now=new Date().toISOString();
   const est=phEstFlag;
   const upd={price_source:est?'estimate':'manual',estimate_note:est?(document.getElementById('php-est-note').dataset.note||null):null,
@@ -3055,9 +3065,9 @@ function rTypeChanged(){
 // ── SAVE RECIPE ──
 async function saveRecipe(){
   const name=document.getElementById('r-name').value.trim();
-  if(!name){toast('Please enter a recipe name.');return;}
+  if(!name){flagField('r-name','Give the recipe a name.');return;}
   if(document.getElementById('r-type').value==='component'&&!(parseFloat(document.getElementById('r-yield-amount').value)>0&&document.getElementById('r-yield-unit').value)){
-    toast('Prep items need a batch size, e.g. 5 qt');document.getElementById('r-yield-amount').focus();return;}
+    flagField('r-yield-amount','Prep items need a batch size — e.g. 5 qt.',{note:'Batch size required for prep items (amount + unit, e.g. 5 qt)',also:document.getElementById('r-yield-unit').value?[]:['r-yield-unit']});return;}
   const btn=document.getElementById('save-recipe-btn');
   btn.textContent='Saving...';btn.disabled=true;
   const uid=currentUser.id;
@@ -3516,7 +3526,7 @@ function openIngrModal(){
 }
 async function saveIngredient(){
   const name=document.getElementById('i-name').value.trim();
-  if(!name){toast('Please enter a name.');return;}
+  if(!name){flagField('i-name','Give the ingredient a name.');return;}
   await sb.from('ingredients').insert({name,unit:document.getElementById('i-unit').value,
     cost_per_unit:parseFloat(document.getElementById('i-cost').value)||0,
     category:document.getElementById('i-cat').value,
@@ -4167,7 +4177,7 @@ async function importInvoiceIngredients() {
 
 function showReviewQueue() {
   const needs = ingredients.filter(x=>x.review_status==='needs_review'&&x.owner_id===currentUser?.id);
-  if (!needs.length) { toast('No ingredients need review!'); return; }
+  if (!needs.length) { toast('No ingredients need review!','ok'); return; }
   navToPanel('ingredients');
   setTimeout(()=>{ document.getElementById('ingr-search').value='review'; renderIngrTable(); },100);
 }
@@ -4338,7 +4348,7 @@ function editBook(id) { openBookModal(id); }
 
 async function saveBook() {
   const name = document.getElementById('book-name').value.trim();
-  if (!name) { toast('Please enter a book name.'); return; }
+  if (!name) { flagField('book-name','Give the book a name.'); return; }
   const data = {
     name,
     description: document.getElementById('book-desc').value.trim()||null,
@@ -4614,16 +4624,45 @@ function nav(panel,el){
   }
   if(panel==='affiliate') loadMyAffiliate();
 }
-function closeOverlay(id){document.getElementById(id).classList.remove('open');}
-document.querySelectorAll('.overlay').forEach(o=>o.addEventListener('click',e=>{if(e.target===o)o.classList.remove('open');}));
+function closeOverlay(id){const o=document.getElementById(id);o.classList.remove('open');clearFieldFlags(o);}
+document.querySelectorAll('.overlay').forEach(o=>o.addEventListener('click',e=>{if(e.target===o){o.classList.remove('open');clearFieldFlags(o);}}));
 
 // ── TOAST ──
 let tt;
-function toast(msg){
+// toast(msg) auto-detects success / problem / info; toast(msg,'ok'|'err'|'info'); toast(msg, ms) sets duration.
+function toast(msg,kind,ms){
+  if(typeof kind==='number'){ms=kind;kind=null;}
+  msg=String(msg??'');
+  if(!kind){
+    if(/^\s*✓/.test(msg)||/\b(saved|added|updated|created|imported|activated|approved|copied|linked|welcome|active|now priced|up to date|has a price|set to|extracted|deleted|removed|unlinked)\b|!\s*$/i.test(msg)&&!/could not|couldn.t|failed|error/i.test(msg)) kind='ok';
+    if(/could not|couldn.t|failed|error|too large|unsupported|aren.t supported|invalid|please|need|enter |pick |select |no price yet|missing|try again|nothing selected|first\.?$/i.test(msg)) kind='err';
+  }
+  kind=kind||'info';
   const el=document.getElementById('toast');
-  el.textContent=msg;el.classList.add('show');
-  clearTimeout(tt);tt=setTimeout(()=>el.classList.remove('show'),2800);
+  el.className='toast';void el.offsetWidth;
+  el.innerHTML='<span class="t-ic">'+(kind==='ok'?'✓':kind==='err'?'!':'i')+'</span><span></span>';
+  el.lastChild.textContent=msg.replace(/^\s*✓\s*/,'');
+  el.setAttribute('role',kind==='err'?'alert':'status');
+  el.classList.add(kind,'show');
+  clearTimeout(tt);tt=setTimeout(()=>el.classList.remove('show'),ms||(kind==='err'?5000:3200));
 }
+// Mark a form field as missing/wrong: red outline + "!" note under it, scrolls to it, clears when edited.
+function flagField(id,msg,opts){
+  const el=typeof id==='string'?document.getElementById(id):id;
+  if(msg)toast(msg,'err');
+  if(!el)return;
+  el.classList.add('field-err');
+  const host=(el.parentElement&&getComputedStyle(el.parentElement).display.includes('flex'))?el.parentElement:el;
+  let note=host.nextElementSibling;
+  if(!(note&&note.classList.contains('field-err-msg'))){note=document.createElement('div');note.className='field-err-msg';host.after(note);}
+  note.textContent=(opts&&opts.note)||msg||'Required';
+  const clear=()=>{el.classList.remove('field-err');(opts&&opts.also||[]).forEach(x=>{const o=document.getElementById(x);o&&o.classList.remove('field-err');});if(note.isConnected)note.remove();el.removeEventListener('input',clear);el.removeEventListener('change',clear);};
+  el.addEventListener('input',clear);el.addEventListener('change',clear);
+  (opts&&opts.also||[]).forEach(x=>{const o=document.getElementById(x);if(o){o.classList.add('field-err');o.addEventListener('change',clear,{once:true});}});
+  try{el.scrollIntoView({behavior:'smooth',block:'center'});}catch(e){}
+  setTimeout(()=>{try{el.focus({preventScroll:true});}catch(e){}},250);
+}
+function clearFieldFlags(root){(root||document).querySelectorAll('.field-err').forEach(e=>e.classList.remove('field-err'));(root||document).querySelectorAll('.field-err-msg').forEach(e=>e.remove());}
 
 // ── AI RECIPE UPLOAD ──
 function handleAIRecipeDrop(e) {
