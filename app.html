@@ -183,6 +183,10 @@ tr:hover td{background:var(--surface2);}
 .auth-err.show{display:block;}
 .auth-ok{background:var(--green-dim);color:var(--green);font-size:12px;padding:8px 12px;border-radius:var(--rsm);margin-bottom:12px;display:none;}
 .auth-ok.show{display:block;}
+table.sortable th{cursor:pointer;user-select:none;white-space:nowrap;}
+table.sortable th:hover{color:var(--text);}
+table.sortable th .s-ar{font-size:10px;margin-left:4px;opacity:.35;}
+table.sortable th.s-on .s-ar{opacity:1;color:var(--green);}
 .toast{position:fixed;bottom:22px;right:22px;display:flex;align-items:center;gap:12px;max-width:440px;min-width:260px;background:var(--surface);border:1px solid var(--border);border-left:6px solid var(--text3);border-radius:12px;padding:14px 18px;font-size:14px;font-weight:600;line-height:1.35;color:var(--text);z-index:999;transform:translateY(90px);opacity:0;transition:transform .22s,opacity .22s;pointer-events:none;box-shadow:0 10px 30px rgba(0,0,0,.18);}
 .toast.show{transform:translateY(0);opacity:1;}
 .toast .t-ic{flex:none;width:26px;height:26px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;color:#fff;font-size:15px;font-weight:900;background:var(--text3);}
@@ -410,7 +414,7 @@ tr:hover td{background:var(--surface2);}
         </div>
         <div class="card" id="price-impact-card"><div class="card-header"><div class="card-title">Price changes hitting your dishes</div><div style="font-size:11px;color:var(--text3);">last 14 days · target <span class="kt-label">30</span>%</div></div><div id="price-impact"></div></div>
         <div class="card"><div class="card-header"><div class="card-title">All recipes</div><div style="font-size:11px;color:var(--text3);">Click any row to view</div></div>
-          <table><thead><tr><th>Recipe</th><th>Category</th><th>Cost/serving</th><th>Menu price</th><th>Food cost %</th><th>Gross profit</th></tr></thead>
+          <table class="sortable"><thead><tr><th>Recipe</th><th>Category</th><th>Cost/serving</th><th>Menu price</th><th>Food cost %</th><th>Gross profit</th></tr></thead>
           <tbody id="dash-tbody"></tbody></table>
         </div>
       </div>
@@ -471,7 +475,7 @@ tr:hover td{background:var(--surface2);}
         <div id="ph-bar"></div>
         <div id="ingr-chips" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;"></div>
         <input class="search-bar" id="ingr-search" placeholder="Search ingredients..." oninput="renderIngrTable()">
-        <div class="card" style="padding:0;"><table><thead><tr><th>Name</th><th>Unit</th><th>Cost/unit</th><th>Price from</th><th>Category</th><th>Supplier</th><th></th><th></th></tr></thead>
+        <div class="card" style="padding:0;"><table class="sortable"><thead><tr><th>Name</th><th>Unit</th><th>Cost/unit</th><th>Price from</th><th>Category</th><th>Supplier</th><th></th><th></th></tr></thead>
         <tbody id="ingr-tbody"></tbody></table></div>
       </div>
 
@@ -515,7 +519,7 @@ tr:hover td{background:var(--surface2);}
         </div>
         <div class="card" style="padding:0;overflow:hidden;margin-top:14px;">
           <div class="card-header" style="padding:12px 16px;"><div class="card-title">Prep items</div><div style="font-size:11px;color:var(--text3);">Made in-house, used in your menu items · cost flows into each dish</div></div>
-          <table><thead><tr><th>Prep item</th><th>Batch makes</th><th>Batch cost</th><th>Cost per unit</th><th>Used in</th></tr></thead>
+          <table class="sortable"><thead><tr><th>Prep item</th><th>Batch makes</th><th>Batch cost</th><th>Cost per unit</th><th>Used in</th></tr></thead>
           <tbody id="prep-tbody"></tbody></table>
         </div>
       </div>
@@ -740,7 +744,7 @@ tr:hover td{background:var(--surface2);}
           <!-- Invoice history -->
           <div class="card">
             <div class="card-header"><div class="card-title">Invoice history</div></div>
-            <table><thead><tr><th>Supplier</th><th>Date</th><th>Items</th><th>Added to library</th><th>Flagged</th><th>Total</th></tr></thead>
+            <table class="sortable"><thead><tr><th>Supplier</th><th>Date</th><th>Items</th><th>Added to library</th><th>Flagged</th><th>Total</th></tr></thead>
             <tbody id="inv-history-tbody"><tr class="empty-row"><td colspan="6">No invoices yet — upload your first invoice above</td></tr></tbody>
             </table>
           </div>
@@ -4225,6 +4229,60 @@ async function mpSave() {
   if (document.getElementById('panel-organize')?.classList.contains('active')) orgRefresh();
 }
 
+
+// ── Click-to-sort for list tables (class="sortable"): click a header to sort, click again to reverse.
+// The choice sticks when the table re-draws (e.g. after a save).
+(function(){
+  const val = td => {
+    if (!td) return null;
+    const t = (td.dataset.sort ?? td.textContent).trim();
+    if (!t || t === '—' || t === '-') return null;
+    const d = Date.parse(t); if (/^[A-Z][a-z]{2} \d{1,2}|^\d{4}-\d{2}-\d{2}|^\d{1,2}\/\d{1,2}\/\d{2,4}/.test(t) && !isNaN(d)) return d;
+    const m = t.replace(/[,$%]/g, '').match(/^-?\d+(\.\d+)?/);
+    return m ? parseFloat(m[0]) : t.toLowerCase();
+  };
+  const cellAt = (r, c) => { let k = 0; for (const td of r.cells) { k += td.colSpan || 1; if (k > c) return td; } return null; };
+  function sortTable(tb) {
+    const table = tb.closest('table'); const col = +table.dataset.sCol; if (isNaN(col)) return;
+    const dir = table.dataset.sDir === 'desc' ? -1 : 1;
+    const rows = [...tb.rows], data = rows.filter(r => !r.classList.contains('empty-row') && r.cells.length > 1), rest = rows.filter(r => !data.includes(r));
+    if (data.length < 2) return;
+    const vals = new Map(data.map(r => [r, val(cellAt(r, col))]));
+    const nums = [...vals.values()].filter(v => typeof v === 'number').length;
+    if (nums > 0 && nums * 4 >= vals.size) vals.forEach((v, r) => { if (typeof v !== 'number') vals.set(r, null); });
+    data.sort((a, b) => {
+      const x = vals.get(a), y = vals.get(b);
+      if (x === null && y === null) return 0; if (x === null) return 1; if (y === null) return -1;
+      if (typeof x === 'number' && typeof y === 'number') return (x - y) * dir;
+      return String(x).localeCompare(String(y), undefined, { numeric: true }) * dir;
+    });
+    table._skip = true;
+    data.concat(rest).forEach(r => tb.appendChild(r));
+  }
+  function paint(table) {
+    [...table.tHead.rows[0].cells].forEach((th, i) => {
+      if (!th.textContent.trim()) return;
+      let ar = th.querySelector('.s-ar'); if (!ar) { ar = document.createElement('span'); ar.className = 's-ar'; th.appendChild(ar); }
+      const on = String(i) === table.dataset.sCol; th.classList.toggle('s-on', on);
+      ar.textContent = on ? (table.dataset.sDir === 'desc' ? '▼' : '▲') : '↕';
+    });
+  }
+  function init() {
+    document.querySelectorAll('table.sortable').forEach(table => {
+      if (table._sInit || !table.tHead) return; table._sInit = true; paint(table);
+      table.tHead.addEventListener('click', e => {
+        const th = e.target.closest('th'); if (!th || !th.textContent.replace(/[▲▼↕]/g, '').trim()) return;
+        const i = [...th.parentNode.cells].indexOf(th);
+        table.dataset.sDir = table.dataset.sCol === String(i) && table.dataset.sDir !== 'desc' ? 'desc' : 'asc';
+        // numbers usually most useful high→low on first click
+        if (table.dataset.sCol !== String(i)) { const vs = [...table.tBodies[0].rows].filter(r => r.cells.length > 1).map(r => val(cellAt(r, i))); const nn = vs.filter(v => typeof v === 'number').length; if (nn > 0 && nn * 4 >= vs.length) table.dataset.sDir = 'desc'; }
+        table.dataset.sCol = String(i); paint(table); sortTable(table.tBodies[0]);
+      });
+      new MutationObserver(() => { if (table._skip) { table._skip = false; return; } if (table.dataset.sCol) sortTable(table.tBodies[0]); }).observe(table.tBodies[0], { childList: true });
+    });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
+})();
 // ── INGREDIENT MODAL TABS ──
 function switchIngrTab(tab) {
   const isSingle = tab === 'single';
