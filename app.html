@@ -431,6 +431,7 @@ tr:hover td{background:var(--surface2);}
           </select>
           <!-- Sort -->
           <button class="btn" onclick="navToPanel('organize')" title="Spreadsheet view with dropdowns + AI">▦ Organize</button>
+          <button class="btn" onclick="openMenuPrices()" title="Read your menu and fill in menu prices">🧾 Menu prices</button>
           <select class="fs" id="recipe-sort" onchange="renderRecipeGrid()" style="width:140px;">
             <option value="name">Name A–Z</option>
             <option value="name-desc">Name Z–A</option>
@@ -906,6 +907,15 @@ tr:hover td{background:var(--surface2);}
 </div>
 
 <!-- ADD TO BOOK MODAL -->
+<div class="overlay" id="menu-overlay">
+  <div class="modal" style="max-width:1020px">
+    <div class="modal-header">
+      <div class="modal-title">🧾 Match menu prices</div>
+      <button class="close-btn" onclick="closeOverlay('menu-overlay')">✕</button>
+    </div>
+    <div id="mp-body"></div>
+  </div>
+</div>
 <div class="overlay" id="add-to-book-overlay">
   <div class="modal modal-sm">
     <div class="modal-header">
@@ -3836,6 +3846,7 @@ function renderOrganize() {
     ${sel([['name', 'Sort: Name'], ['kind', 'Sort: Type'], ['category', 'Sort: Category'], ['flags', 'Sort: Needs attention']], ORG.sort, "ORG.sort=this.value;renderOrganize()")}
   </div>
   <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;padding:10px 12px;border-radius:12px;background:rgba(107,79,160,.08);border:1px solid rgba(107,79,160,.25);">
+    <button class="btn" onclick="openMenuPrices()" title="Read your menu and fill in menu prices">🧾 Match menu prices</button>
     <button class="btn btn-accent" style="background:#6b4fa0;border-color:#6b4fa0" ${ORG.running ? 'disabled' : ''} onclick="orgRunAi()">${ORG.running ? ORG.running : `✨ AI organize ${selN ? selN + ' selected' : rows.length + ' shown'}`}</button>
     <input class="fi" placeholder="Optional instructions for AI, e.g. “soups go in Hot Line, dressings in Cold & Prep”" value="${esc(ORG.note)}" onchange="ORG.note=this.value" style="flex:1;min-width:220px;padding:6px 10px;font-size:12.5px;">
     ${aiN ? `<span style="font-size:12px;color:#6b4fa0;font-weight:700">${aiN} AI suggestion${aiN > 1 ? 's' : ''} filled in — fix any wrong ones, then Save</span>` : ''}
@@ -3982,6 +3993,168 @@ async function orgSave() {
   if (errors) { toast(`Saved, but ${errors} change${errors > 1 ? 's' : ''} failed — they're still shown below. Try Save again.`, 'err'); for (const r of recipes) if (!orgDiff(r).length) { ORG.draft.delete(r.id); ORG.aiCells.delete(r.id); } }
   else { ORG.draft.clear(); ORG.aiCells.clear(); ORG.ai.clear(); toast(`✓ Saved ${list.length} recipe${list.length > 1 ? 's' : ''}.`); if (ORG.fFlag === 'ai' || ORG.fFlag === 'changed') ORG.fFlag = ''; }
   renderOrganize();
+}
+
+// ── MATCH MENU PRICES ──
+// Read a menu (PDF, photos, web page/Google Doc link, pasted text), match each item to a recipe,
+// review, then write the prices to the recipes (and optionally create missing dishes).
+const MP = { items: [], busy: false, tray: [] };
+function openMenuPrices() {
+  MP.items = []; MP.tray = [];
+  document.getElementById('menu-overlay').classList.add('open');
+  mpRenderStart();
+}
+function mpRenderStart(msg) {
+  document.getElementById('mp-body').innerHTML = `
+    <div style="font-size:13px;color:var(--text2);line-height:1.6;margin-bottom:14px">Give KitchenPro your menu and it will read every item and price, match them to your recipes, and show food cost % before you save anything.</div>
+    ${msg ? `<div style="border:2px solid var(--red);background:var(--red-dim);color:var(--red);border-radius:10px;padding:10px 12px;font-weight:600;font-size:13px;margin-bottom:12px">! ${esc(msg)}</div>` : ''}
+    <div onclick="document.getElementById('mp-file').click()" ondragover="event.preventDefault()" ondrop="event.preventDefault();mpFiles([...event.dataTransfer.files])"
+      style="border:2px dashed var(--green);background:var(--green-dim);border-radius:12px;padding:26px;text-align:center;cursor:pointer;margin-bottom:12px">
+      <div style="font-size:30px">🧾</div><div style="font-family:var(--fd);font-size:18px;color:var(--green)">Drop your menu PDF or photos</div>
+      <div style="font-size:12px;color:var(--text3);margin-top:4px">PDF, JPG, PNG · several photos OK (front & back)</div>
+      <input type="file" id="mp-file" accept=".pdf,application/pdf,image/*" multiple style="display:none" onchange="mpFiles([...this.files]);this.value=''">
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+      <button class="btn btn-accent" onclick="document.getElementById('mp-cam').click()">📷 Snap the menu</button>
+      <input type="file" id="mp-cam" accept="image/*" capture="environment" style="display:none" onchange="mpFiles([...this.files]);this.value=''">
+      <button class="btn" onclick="mpLink()">🔗 Website or Google Doc link</button>
+      <button class="btn" onclick="mpPaste()">📋 Paste menu text</button>
+    </div>
+    <div id="mp-tray"></div>`;
+  mpRenderTray();
+}
+function mpRenderTray() {
+  const el = document.getElementById('mp-tray'); if (!el) return;
+  el.innerHTML = MP.tray.length ? `<div style="border:2px solid var(--green);border-radius:12px;padding:10px 12px;margin-top:10px">
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">${MP.tray.map((t, i) => `<div style="position:relative"><img src="${t.thumb}" style="width:64px;height:64px;object-fit:cover;border-radius:8px;border:1px solid var(--border)"><button onclick="MP.tray.splice(${i},1);mpRenderTray()" style="position:absolute;top:-6px;right:-6px;width:20px;height:20px;border-radius:50%;border:none;background:var(--red);color:#fff;font-weight:800;cursor:pointer">×</button></div>`).join('')}</div>
+    <button class="btn" onclick="document.getElementById('mp-cam').click()">📷 Add another page</button>
+    <button class="btn btn-accent" onclick="mpRun({images:MP.tray.map(t=>({base64:t.base64,mediaType:t.mediaType}))})">Read ${MP.tray.length} photo${MP.tray.length > 1 ? 's' : ''} →</button></div>` : '';
+}
+async function mpFiles(files) {
+  const pdf = files.find(f => f.type === 'application/pdf');
+  if (pdf) { if (pdf.size > 25 * 1024 * 1024) { toast('Menu PDF must be under 25MB.', 'err'); return; } mpRun({ base64: await fileToBase64(pdf) }); return; }
+  for (const f of files.filter(f => /^image\//.test(f.type) || /\.(heic|heif)$/i.test(f.name))) { try { MP.tray.push(await biShrinkPhoto(f)); } catch (e) { toast(e.message, 'err'); } }
+  mpRenderTray();
+}
+function mpLink() {
+  const u = prompt('Paste the link to your menu (your website menu page, a PDF link, or a Google Doc shared as "Anyone with the link"):');
+  if (u && u.trim()) mpRun({ url: u.trim() });
+}
+function mpPaste() {
+  const t = prompt('Paste your menu text (items and prices):');
+  if (t && t.trim().length > 20) mpRun({ text: t.trim() });
+}
+async function mpRun(src) {
+  if (MP.busy) return; MP.busy = true;
+  document.getElementById('mp-body').innerHTML = `<div style="text-align:center;padding:40px 10px"><div style="font-size:34px">🤖</div>
+    <div style="font-family:var(--fd);font-size:19px;color:var(--green);margin:8px 0">Reading your menu…</div>
+    <div style="font-size:13px;color:var(--text3)">Finding every item and price and matching them to your recipes. Usually 20–60 seconds.</div></div>`;
+  const recs = recipes.filter(r => r.owner_id === currentUser.id).map(r => ({ id: r.id, name: r.name, kind: isPrep(r) ? 'prep' : 'menu', price: parseFloat(r.menu_price) || null }));
+  try {
+    let d, r;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      r = await fetch(`${SB_URL}/functions/v1/parse-menu`, { method: 'POST', headers: await aiHeaders(), body: JSON.stringify({ ...src, recipes: recs }) });
+      d = await r.json().catch(() => ({}));
+      if (r.ok || !(d.retry || r.status >= 500) || attempt === 2) break;
+      await new Promise(k => setTimeout(k, 2500));
+    }
+    MP.busy = false;
+    if (!r.ok) { mpRenderStart(d.error || 'Could not read that menu.'); return; }
+    if (!d.items?.length) { mpRenderStart('No priced items found on that menu.'); return; }
+    MP.tray = [];
+    const taken = new Set();
+    MP.items = d.items.map(x => {
+      let rid = x.recipe_id;
+      if (!rid) { // local fallback for near-identical names
+        let best = null, bs = 0; for (const rc of recs) { if (rc.kind === 'prep') continue; const s = biJac(x.name, rc.name); if (s > bs) { bs = s; best = rc.id; } }
+        if (bs >= 0.75) rid = best;
+      }
+      const rec = rid ? recipes.find(y => y.id === rid) : null;
+      x.prices = x.prices.map(pp => ({ ...pp, price: Number(pp.price) || 0 })).filter(pp => pp.price > 0); if (!x.prices.length) return null;
+      const pi = 0, newP = x.prices[pi].price, cur = rec ? parseFloat(rec.menu_price) || 0 : 0;
+      const item = { ...x, pi, rid: rid || '', conf: rid ? (x.recipe_id && x.match_confidence && x.match_confidence !== 'none' ? x.match_confidence : 'medium') : 'none', on: !!rid && Math.abs(newP - cur) > 0.004, create: false };
+      if (rid && taken.has(rid)) { item.on = false; item.dupe = true; } else if (rid) taken.add(rid);
+      return item;
+    }).filter(Boolean);
+    if (d.truncated) toast('Long menu — some items at the end may be missing. Upload the rest separately.', 'err');
+    mpRenderReview();
+  } catch (e) { MP.busy = false; mpRenderStart(e.message); }
+}
+function mpCatFor(section) {
+  const s = String(section || '').toLowerCase();
+  if (/dessert|sweet/.test(s)) return 'Dessert';
+  if (/drink|bev|bar|cocktail|wine|beer/.test(s)) return 'Beverage';
+  if (/app|starter|small|raw|soup|salad/.test(s)) return 'Starter';
+  if (/side/.test(s)) return 'Side';
+  if (/special/.test(s)) return 'Special';
+  return 'Main';
+}
+function mpRenderReview() {
+  const menuRecs = recipes.filter(r => r.owner_id === currentUser.id && !isPrep(r)).sort((a, b) => a.name.localeCompare(b.name));
+  const nOn = MP.items.filter(x => x.on).length, nMatch = MP.items.filter(x => x.rid).length, nNew = MP.items.filter(x => x.create && x.on).length;
+  const unpricedRecipes = menuRecs.filter(r => !(parseFloat(r.menu_price) > 0) && !MP.items.some(x => x.rid === r.id));
+  const confChip = c => ({ high: ['✓ Match', 'var(--green)', 'var(--green-dim)'], medium: ['! Check', 'var(--amber)', 'var(--amber-dim)'], low: ['! Check', 'var(--amber)', 'var(--amber-dim)'] }[c] || ['No match', 'var(--text3)', 'var(--surface2)']);
+  let lastSec = null;
+  const rows = MP.items.map((x, i) => {
+    const rec = x.rid ? recipes.find(r => r.id === x.rid) : null;
+    const p = x.prices[x.pi].price, cur = rec ? parseFloat(rec.menu_price) || 0 : 0;
+    const cost = rec ? recipeCost(rec.id) / (rec.servings || 1) : 0;
+    const pct = rec && p > 0 && cost > 0 ? cost / p * 100 : null;
+    const ch = confChip(x.rid ? x.conf : 'none');
+    const sec = x.section && x.section !== lastSec ? `<tr><td colspan="7" style="padding:10px 8px 4px;font-size:11px;font-weight:800;letter-spacing:.5px;text-transform:uppercase;color:var(--text3)">${esc(x.section)}</td></tr>` : '';
+    lastSec = x.section || lastSec;
+    const td = 'padding:6px 8px;border-bottom:1px solid var(--border);vertical-align:middle;font-size:13px;';
+    return sec + `<tr style="${x.on ? 'background:var(--green-dim)' : ''}">
+      <td style="${td}"><input type="checkbox" ${x.on ? 'checked' : ''} ${!x.rid && !x.create ? 'disabled title="Pick a recipe or create one first"' : ''} onchange="MP.items[${i}].on=this.checked;mpRenderReview()"></td>
+      <td style="${td}"><b>${esc(x.name)}</b>${x.description ? `<div style="font-size:11px;color:var(--text3);max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(x.description)}</div>` : ''}</td>
+      <td style="${td}white-space:nowrap">${x.prices.length > 1 ? `<select class="fs" style="width:auto;padding:4px 6px;font-size:12.5px" onchange="MP.items[${i}].pi=+this.value;mpRenderReview()">${x.prices.map((pp, j) => `<option value="${j}" ${j === x.pi ? 'selected' : ''}>$${pp.price.toFixed(2)}${pp.label ? ' · ' + esc(pp.label) : ''}</option>`).join('')}</select>` : `<b class="mono">$${p.toFixed(2)}</b>`}</td>
+      <td style="${td}"><span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:99px;white-space:nowrap;color:${ch[1]};background:${ch[2]}">${ch[0]}</span></td>
+      <td style="${td}"><select class="fs" style="width:230px;padding:4px 6px;font-size:12.5px;${x.rid && x.conf !== 'high' ? 'border:2px solid var(--amber)' : ''}" onchange="mpPick(${i},this.value)">
+          <option value="" ${!x.rid && !x.create ? 'selected' : ''}>— not matched —</option>
+          <option value="__new" ${x.create ? 'selected' : ''}>+ Create “${esc(x.name.slice(0, 30))}” as a new dish</option>
+          ${menuRecs.map(r => `<option value="${r.id}" ${r.id === x.rid ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select>
+          ${x.dupe ? '<div style="font-size:11px;color:var(--amber);font-weight:700">! Same recipe as another item</div>' : ''}</td>
+      <td style="${td}white-space:nowrap" class="mono">${rec ? (cur > 0 ? `$${cur.toFixed(2)}${Math.abs(cur - p) > 0.004 ? ` → <b style="color:${p > cur ? 'var(--green)' : 'var(--red)'}">$${p.toFixed(2)}</b>` : ' <span style="color:var(--text3)">same</span>'}` : `<span style="color:var(--text3)">none</span> → <b>$${p.toFixed(2)}</b>`) : x.create ? `new → <b>$${p.toFixed(2)}</b>` : ''}</td>
+      <td style="${td}white-space:nowrap" class="mono">${pct == null ? (rec ? '<span style="color:var(--text3);font-size:11.5px">no cost yet</span>' : '') : `<b style="color:${pct <= kitchenTarget ? 'var(--green)' : pct <= kitchenTarget + 8 ? 'var(--amber)' : 'var(--red)'}">${pct.toFixed(1)}%</b>`}</td></tr>`;
+  }).join('');
+  document.getElementById('mp-body').innerHTML = `
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+      <div style="flex:1;min-width:220px;font-size:13px;color:var(--text2)"><b style="font-size:15px;color:var(--text)">${MP.items.length} menu items</b> · ${nMatch} matched to recipes · ${MP.items.length - nMatch} not matched</div>
+      <button class="btn" onclick="MP.items.forEach(x=>{if(x.rid&&!x.dupe)x.on=true});mpRenderReview()">Check all matched</button>
+      <button class="btn" onclick="mpRenderStart()">← Different menu</button>
+    </div>
+    <div style="font-size:12px;color:var(--text3);margin-bottom:8px">Amber = AI wasn't sure — check the recipe. Unmatched items: pick the recipe, create it as a new dish (you'll add ingredients later), or leave them off.</div>
+    <div style="max-height:56vh;overflow:auto;border:1px solid var(--border);border-radius:12px">
+      <table style="width:100%;border-collapse:collapse"><thead><tr>${['', 'On the menu', 'Price', '', 'Your recipe', 'Menu price', 'Food cost'].map(h => `<th style="text-align:left;font-size:11px;text-transform:uppercase;letter-spacing:.4px;color:var(--text3);padding:8px;border-bottom:2px solid var(--border);position:sticky;top:0;background:var(--surface)">${h}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>
+    ${unpricedRecipes.length ? `<div style="font-size:12px;color:var(--amber);font-weight:700;margin-top:8px">! ${unpricedRecipes.length} menu recipe${unpricedRecipes.length > 1 ? 's' : ''} still without a price and not on this menu: ${unpricedRecipes.slice(0, 8).map(r => esc(r.name)).join(', ')}${unpricedRecipes.length > 8 ? '…' : ''}</div>` : ''}
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px">
+      <button class="btn" onclick="closeOverlay('menu-overlay')">Cancel</button>
+      <button class="btn btn-accent" id="mp-save" ${nOn ? '' : 'disabled'} onclick="mpSave()">Update ${nOn} price${nOn === 1 ? '' : 's'}${nNew ? ` (${nNew} new dish${nNew > 1 ? 'es' : ''})` : ''}</button></div>`;
+}
+function mpPick(i, v) {
+  const x = MP.items[i];
+  x.create = v === '__new'; x.rid = x.create ? '' : v; x.conf = x.rid ? 'high' : 'none'; x.dupe = false;
+  x.on = !!(x.rid || x.create);
+  const seen = new Set(); MP.items.forEach(y => { if (y.rid) { y.dupe = seen.has(y.rid); seen.add(y.rid); if (y.dupe) y.on = false; } });
+  mpRenderReview();
+}
+async function mpSave() {
+  const sel = MP.items.filter(x => x.on && (x.rid || x.create));
+  if (!sel.length) return;
+  const btn = document.getElementById('mp-save'); btn.disabled = true; btn.textContent = 'Saving…';
+  const now = new Date().toISOString(); let ok = 0, made = 0, bad = 0;
+  const upd = sel.filter(x => x.rid);
+  for (let i = 0; i < upd.length; i += 8) {
+    const res = await Promise.all(upd.slice(i, i + 8).map(x => sb.from('recipes').update({ menu_price: x.prices[x.pi].price, updated_at: now }).eq('id', x.rid)));
+    res.forEach(r => r.error ? bad++ : ok++);
+  }
+  const mk = sel.filter(x => x.create).map(x => ({ name: x.name, recipe_type: 'recipe', category: mpCatFor(x.section), servings: 1, menu_price: x.prices[x.pi].price, description: x.description || null, owner_id: currentUser.id, updated_at: now }));
+  if (mk.length) { const { data, error } = await sb.from('recipes').insert(mk).select('id'); if (error) bad += mk.length; else made = data.length; }
+  await loadAll();
+  closeOverlay('menu-overlay');
+  if (bad) toast(`Updated ${ok + made}, but ${bad} failed — try again.`, 'err');
+  else toast(`✓ ${ok} menu price${ok === 1 ? '' : 's'} updated${made ? ` · ${made} new dish${made > 1 ? 'es' : ''} created (add their ingredients)` : ''}.`);
+  if (document.getElementById('panel-organize')?.classList.contains('active')) renderOrganize();
 }
 
 // ── INGREDIENT MODAL TABS ──
