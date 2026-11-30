@@ -431,7 +431,7 @@ table.sortable th.s-on .s-ar{opacity:1;color:var(--green);}
           <!-- Category filter -->
           <select class="fs" id="recipe-cat-filter" onchange="renderRecipeGrid()" style="width:130px;">
             <option value="">All categories</option>
-            <option>Starter</option><option>Main</option><option>Dessert</option>
+            <option>Starter</option><option>Salad</option><option>Main</option><option>Dessert</option>
             <option>Beverage</option><option>Side</option><option>Special</option>
           </select>
           <!-- Sort -->
@@ -1008,7 +1008,7 @@ table.sortable th.s-on .s-ar{opacity:1;color:var(--green);}
         </select>
       </div>
       <div class="form-group"><div class="form-label">Category</div>
-        <select class="fs" id="r-cat"><option>Starter</option><option selected>Main</option><option>Dessert</option><option>Beverage</option><option>Side</option><option>Special</option></select>
+        <select class="fs" id="r-cat"><option>Starter</option><option>Salad</option><option selected>Main</option><option>Dessert</option><option>Beverage</option><option>Side</option><option>Special</option></select>
       </div>
       <div class="form-group"><div class="form-label" id="r-servings-label">Servings</div><input class="fi" type="number" id="r-servings" min="1" value="4" oninput="updateLiveCost()"></div>
       <div class="form-group"><div class="form-label" id="r-price-label">Menu price ($)</div><input class="fi" type="number" id="r-price" min="0" step="0.01" placeholder="0.00" oninput="updateLiveCost()"></div>
@@ -3554,7 +3554,7 @@ function biSelectAll(v) { bulkExtractedRecipes.forEach(r => r.selected = v); ren
 
 function biRecipesHtml() {
   const units = ['', 'oz', 'lb', 'g', 'kg', 'cup', 'qt', 'gal', 'L', 'ml', 'portion', 'each'];
-  const cats = ['Starter', 'Main', 'Dessert', 'Beverage', 'Side', 'Special'];
+  const cats = ['Starter', 'Salad', 'Main', 'Dessert', 'Beverage', 'Side', 'Special'];
   return bulkExtractedRecipes.map((r, i) => {
     const prep = r.kind === 'prep';
     const noYield = prep && !(r.yield_amount > 0 && r.yield_unit);
@@ -3777,7 +3777,7 @@ function resetBulkImport() {
 // Every recipe in one grid with dropdowns. Edits are drafts until "Save". "✨ AI organize" fills the
 // drafts with suggestions (purple); you fix the wrong ones (they turn yellow) and save everything at once.
 const ORG = { only: null, draft: new Map(), ai: new Map(), aiCells: new Map(), sel: new Set(), q: '', fKind: '', fBook: '', fFlag: '', sort: 'name', running: false, note: '' };
-const ORG_CATS = ['Starter', 'Main', 'Dessert', 'Beverage', 'Side', 'Special'];
+const ORG_CATS = ['Starter', 'Salad', 'Main', 'Dessert', 'Beverage', 'Side', 'Special'];
 const ORG_UNITS = ['', 'oz', 'lb', 'g', 'kg', 'cup', 'qt', 'gal', 'L', 'ml', 'portion', 'each'];
 
 function orgBase(r) {
@@ -4155,7 +4155,8 @@ function mpCatFor(section) {
   const s = String(section || '').toLowerCase();
   if (/dessert|sweet/.test(s)) return 'Dessert';
   if (/drink|bev|bar|cocktail|wine|beer/.test(s)) return 'Beverage';
-  if (/app|starter|small|raw|soup|salad/.test(s)) return 'Starter';
+  if (/salad/.test(s)) return 'Salad';
+  if (/app|starter|small|raw|soup/.test(s)) return 'Starter';
   if (/side/.test(s)) return 'Side';
   if (/special/.test(s)) return 'Special';
   return 'Main';

@@ -17,7 +17,7 @@ const TOOL = {
           properties: {
             id: { type: 'string' },
             kind: { type: 'string', enum: ['menu', 'prep'] },
-            category: { type: 'string', enum: ['Starter', 'Main', 'Dessert', 'Beverage', 'Side', 'Special'] },
+            category: { type: 'string', enum: ['Starter', 'Salad', 'Main', 'Dessert', 'Beverage', 'Side', 'Special'] },
             book_ids: { type: 'array', items: { type: 'string' }, description: 'ids of existing books this recipe belongs in (0–3). Only ids from the list given.' },
             yield_amount: { type: ['number', 'null'], description: 'Only for prep items that have no batch size yet: estimated batch yield. Otherwise null.' },
             yield_unit: { type: ['string', 'null'], description: 'oz, lb, g, kg, cup, qt, gal, L, ml, portion or each — or null' },
@@ -50,7 +50,7 @@ Deno.serve(async (req) => {
     const prompt = `You are organizing a restaurant kitchen's recipe library (a seafood restaurant with a hot line, cold/prep station, pizza, bar).
 For EVERY recipe below, call suggest with:
 - kind: "menu" if it is a plated dish or item sold to guests (has or would have a menu price); "prep" if it is a batch item used inside other dishes (soups made in batches for service count as prep, as do sauces, dressings, stocks, broths, rubs, breadings, doughs, marinades, compound butters, croutons, mashed potatoes, rice, meatballs prepped ahead).
-- category: Starter, Main, Dessert, Beverage, Side or Special. Prep sauces/broths/dressings → Side unless clearly something else.
+- category: Starter, Salad, Main, Dessert, Beverage, Side or Special (salads → Salad, appetizers → Starter). Prep sauces/broths/dressings → Side unless clearly something else.
 - book_ids: which of the kitchen's existing books it belongs in, matching each book's purpose by its name (e.g. a station like "Hot Line" or "Cold & Prep", or a type like "Sauces & Stocks", "Desserts", "Seafood Entrees"). 0–3 books; use only ids from the list. Don't put it in a book that clearly doesn't fit.
 - yield_amount / yield_unit: ONLY for prep items whose batch size is missing — estimate from ingredient quantities; else null.
 - why: very short reason.
@@ -76,7 +76,8 @@ ${recList}`;
     const use = (data.content || []).find((c: any) => c.type === 'tool_use');
     const validBooks = new Set((books || []).map((b: any) => b.id));
     const validIds = new Set(recipes.map((r: any) => r.id));
-    const suggestions = (use?.input?.suggestions || []).filter((s: any) => validIds.has(s.id))
+    let rawS: any = use?.input?.suggestions; if (typeof rawS === 'string') { try { rawS = JSON.parse(rawS); } catch { rawS = []; } } if (!Array.isArray(rawS)) rawS = rawS && typeof rawS === 'object' ? Object.values(rawS) : [];
+    const suggestions = rawS.filter((s: any) => validIds.has(s.id))
       .map((s: any) => ({ ...s, book_ids: (s.book_ids || []).filter((b: string) => validBooks.has(b)).slice(0, 3) }));
     return json({ suggestions });
   } catch (err) {

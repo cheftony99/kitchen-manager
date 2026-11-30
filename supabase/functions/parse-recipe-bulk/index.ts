@@ -20,7 +20,7 @@ const TOOL = {
           properties: {
             name: { type: 'string', description: 'Recipe title exactly as printed' },
             kind: { type: 'string', enum: ['menu', 'prep'], description: 'menu = a dish sold to guests; prep = a batch item used inside other recipes (sauces, dressings, stocks, rubs, doughs, marinades, pickles, compound butters, etc.)' },
-            category: { type: 'string', enum: ['Starter', 'Main', 'Dessert', 'Beverage', 'Side', 'Special'] },
+            category: { type: 'string', enum: ['Starter', 'Salad', 'Main', 'Dessert', 'Beverage', 'Side', 'Special'] },
             servings: { type: 'number', description: 'Portions this recipe makes (menu items). Use 1 if it is a single plate. 0 if not stated.' },
             yield_amount: { type: ['number', 'null'], description: 'For prep items: batch yield amount. Use the printed yield if there is one; otherwise ESTIMATE it from the ingredient quantities (see rules) and set yield_estimated true.' },
             yield_estimated: { type: 'boolean', description: 'true if yield_amount was estimated rather than printed' },
@@ -143,7 +143,8 @@ ${ingredientList ? `\nThe kitchen already stocks these ingredients — reuse the
     }
     const data = await res.json();
     const use = (data.content || []).find((c: any) => c.type === 'tool_use');
-    const recipes = Array.isArray(use?.input?.recipes) ? use.input.recipes : [];
+    let rawR: any = use?.input?.recipes; if (typeof rawR === 'string') { try { rawR = JSON.parse(rawR); } catch { rawR = []; } }
+    const recipes = Array.isArray(rawR) ? rawR : (rawR && typeof rawR === 'object' ? Object.values(rawR) : []);
     return json({ recipes, count: recipes.length, truncated: data.stop_reason === 'max_tokens' });
   } catch (err) {
     console.error('Error:', err);

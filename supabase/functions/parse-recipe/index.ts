@@ -34,7 +34,7 @@ Instructions:
 Return ONLY this JSON with no markdown, no explanation, no extra text:
 {
   "name": "exact recipe name from document",
-  "category": "one of: Starter, Main, Dessert, Beverage, Side, Special",
+  "category": "one of: Starter, Salad, Main, Dessert, Beverage, Side, Special",
   "servings": <number>,
   "menu_price": <number or 0>,
   "description": "1-2 sentence description",
