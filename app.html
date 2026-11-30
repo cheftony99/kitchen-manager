@@ -351,6 +351,7 @@ tr:hover td{background:var(--surface2);}
       <div class="nav-item active" onclick="nav('dashboard',this)"><span class="nav-icon">◈</span> Dashboard</div>
       <div class="nav-sec">Library</div>
       <div class="nav-item" onclick="nav('recipes',this)"><span class="nav-icon">✦</span> Recipes</div>
+      <div class="nav-item" onclick="nav('organize',this)"><span class="nav-icon">▦</span> Organize</div>
       <div class="nav-item" onclick="nav('books',this)"><span class="nav-icon">📚</span> Books</div>
       <div class="nav-item" onclick="nav('ingredients',this)"><span class="nav-icon">⬡</span> Ingredients</div>
       <div class="nav-sec">Tools</div>
@@ -429,6 +430,7 @@ tr:hover td{background:var(--surface2);}
             <option>Beverage</option><option>Side</option><option>Special</option>
           </select>
           <!-- Sort -->
+          <button class="btn" onclick="navToPanel('organize')" title="Spreadsheet view with dropdowns + AI">▦ Organize</button>
           <select class="fs" id="recipe-sort" onchange="renderRecipeGrid()" style="width:140px;">
             <option value="name">Name A–Z</option>
             <option value="name-desc">Name Z–A</option>
@@ -552,6 +554,11 @@ tr:hover td{background:var(--surface2);}
       </div>
 
       <!-- BULK IMPORT -->
+      <div class="panel" id="panel-organize">
+        <div style="font-size:13px;color:var(--text2);margin-bottom:12px;line-height:1.6">Every recipe in one sheet. Change anything with the dropdowns, select rows to change many at once, or let <b style="color:#6b4fa0">✨ AI organize</b> fill it in — then fix the wrong ones and <b>Save</b>. Nothing changes until you save.</div>
+        <div id="org-root"></div>
+      </div>
+
       <div class="panel" id="panel-bulkimport">
         <div id="bulk-recipe-upload-zone">
           <!-- Clear header explaining this is RECIPES only -->
@@ -3696,6 +3703,7 @@ async function saveAllBulkRecipes() {
     step(`✓ Done — ${ordered.length} recipes imported`, 100);
     await loadAll();
     const unpriced = created.ingredients.length;
+    BI.lastIds = created.recipes.slice();
     biDone(ordered.length, unpriced, RC.length);
     toast(`✓ ${ordered.length} recipes imported!`);
   } catch (err) {
@@ -3718,6 +3726,8 @@ function biDone(n, unpriced, links) {
       <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:16px;">
         ${unpriced ? `<button class="btn btn-accent" onclick="navToPanel('ingredients');setTimeout(()=>{typeof phPrices!=='undefined'&&phPrices.length?openPhSuggest():(setIngrFilter('missing'))},300)">Price them from PriceHarbor</button>
         <button class="btn" onclick="navToPanel('ingredients');setIngrFilter('missing')">See unpriced ingredients</button>` : ''}
+        <button class="btn btn-accent" style="background:#6b4fa0;border-color:#6b4fa0" onclick="ORG.only=new Set(BI.lastIds||[]);ORG.fFlag='';navToPanel('organize');setTimeout(orgRunAi,300)">✨ Organize them with AI</button>
+        <button class="btn" onclick="ORG.only=new Set(BI.lastIds||[]);navToPanel('organize')">▦ Organize by hand</button>
         <button class="btn" onclick="navToPanel('recipes')">View recipes</button>
         <button class="btn" onclick="resetBulkImport()">Import more</button>
       </div></div>`;
@@ -3734,6 +3744,244 @@ function resetBulkImport() {
   document.getElementById('bulk-recipe-upload-zone').style.display = 'block';
   document.getElementById('bulk-recipe-processing').style.display = 'none';
   document.getElementById('bulk-recipe-review').style.display = 'none';
+}
+
+// ── ORGANIZE (spreadsheet view) ──
+// Every recipe in one grid with dropdowns. Edits are drafts until "Save". "✨ AI organize" fills the
+// drafts with suggestions (purple); you fix the wrong ones (they turn yellow) and save everything at once.
+const ORG = { only: null, draft: new Map(), ai: new Map(), aiCells: new Map(), sel: new Set(), q: '', fKind: '', fBook: '', fFlag: '', sort: 'name', running: false, note: '' };
+const ORG_CATS = ['Starter', 'Main', 'Dessert', 'Beverage', 'Side', 'Special'];
+const ORG_UNITS = ['', 'oz', 'lb', 'g', 'kg', 'cup', 'qt', 'gal', 'L', 'ml', 'portion', 'each'];
+
+function orgBase(r) {
+  return { name: r.name, kind: isPrep(r) ? 'prep' : 'menu', category: r.category || 'Main', servings: r.servings || 1,
+    menu_price: parseFloat(r.menu_price) || 0, yield_amount: r.yield_amount ? parseFloat(r.yield_amount) : null, yield_unit: r.yield_unit || '',
+    books: new Set(recipeBookItems.filter(x => x.recipe_id === r.id).map(x => x.book_id)) };
+}
+function orgGet(r) { return ORG.draft.get(r.id) || orgBase(r); }
+function orgEdit(id) {
+  if (!ORG.draft.has(id)) { const r = recipes.find(x => x.id === id); const b = orgBase(r); ORG.draft.set(id, { ...b, books: new Set(b.books) }); }
+  return ORG.draft.get(id);
+}
+function orgDiff(r) {
+  const d = ORG.draft.get(r.id); if (!d) return [];
+  const b = orgBase(r), out = [];
+  for (const k of ['name', 'kind', 'category', 'servings', 'menu_price', 'yield_amount', 'yield_unit']) if ((d[k] ?? '') !== (b[k] ?? '')) out.push(k);
+  if ([...d.books].sort().join() !== [...b.books].sort().join()) out.push('books');
+  return out;
+}
+function orgChangedCount() { return recipes.filter(r => orgDiff(r).length).length; }
+function orgIsAi(id, field) { const s = ORG.aiCells.get(id); return !!(s && s.has(field)); }
+function orgClearAi(id, field) { const s = ORG.aiCells.get(id); if (s) s.delete(field); }
+
+function orgSet(id, field, val) {
+  if (field === 'name' && !val) { renderOrganize(); return; }
+  const d = orgEdit(id);
+  if (field === 'kind') { d.kind = val; if (val === 'prep') { d.servings = 1; } }
+  else if (field === 'servings') d.servings = Math.max(1, parseInt(val) || 1);
+  else if (field === 'menu_price') d.menu_price = parseFloat(val) || 0;
+  else if (field === 'yield_amount') d.yield_amount = parseFloat(val) || null;
+  else d[field] = val;
+  orgClearAi(id, field === 'yield_unit' ? 'yield_amount' : field);
+  renderOrganize();
+}
+function orgBook(id, bookId, on) {
+  const d = orgEdit(id);
+  if (on) d.books.add(bookId); else d.books.delete(bookId);
+  const s = ORG.aiCells.get(id); if (s && s.has('books:' + bookId)) s.delete('books:' + bookId);
+  renderOrganize();
+}
+function orgUndoRow(id) { ORG.draft.delete(id); ORG.aiCells.delete(id); ORG.ai.delete(id); renderOrganize(); }
+function orgDiscard() {
+  if (orgChangedCount() && !confirm('Discard all unsaved changes?')) return;
+  ORG.draft.clear(); ORG.aiCells.clear(); ORG.ai.clear(); ORG.sel.clear(); renderOrganize();
+}
+
+function orgFlags(r, d) {
+  const f = [];
+  if (d.kind === 'prep' && !(d.yield_amount > 0 && d.yield_unit)) f.push('Batch size missing');
+  if (d.kind === 'menu' && !(d.menu_price > 0)) f.push('No menu price');
+  if (!d.books.size) f.push('Not in a book');
+  return f;
+}
+function orgRows() {
+  const q = ORG.q.toLowerCase();
+  let rows = recipes.filter(r => r.owner_id === currentUser.id).map(r => ({ r, d: orgGet(r) }));
+  rows = rows.filter(({ r, d }) => (!ORG.only || ORG.only.has(r.id)) && (!q || d.name.toLowerCase().includes(q))
+    && (!ORG.fKind || d.kind === ORG.fKind)
+    && (!ORG.fBook || (ORG.fBook === '__none' ? !d.books.size : d.books.has(ORG.fBook)))
+    && (!ORG.fFlag || (ORG.fFlag === 'changed' ? orgDiff(r).length : ORG.fFlag === 'ai' ? ORG.aiCells.get(r.id)?.size : orgFlags(r, d).length)));
+  const s = ORG.sort;
+  rows.sort((a, b) => s === 'kind' ? (a.d.kind.localeCompare(b.d.kind) || a.d.name.localeCompare(b.d.name))
+    : s === 'category' ? (a.d.category.localeCompare(b.d.category) || a.d.name.localeCompare(b.d.name))
+    : s === 'flags' ? (orgFlags(b.r, b.d).length - orgFlags(a.r, a.d).length || a.d.name.localeCompare(b.d.name))
+    : a.d.name.localeCompare(b.d.name));
+  return rows;
+}
+
+function renderOrganize() {
+  const root = document.getElementById('org-root'); if (!root) return;
+  const rows = orgRows(), changed = orgChangedCount(), aiN = [...ORG.aiCells.values()].reduce((n, s) => n + s.size, 0);
+  const selN = [...ORG.sel].filter(id => recipes.some(r => r.id === id)).length;
+  const cellAi = 'background:rgba(107,79,160,.13);border-color:#6b4fa0;';
+  const cellCh = 'background:rgba(200,140,20,.22);border-color:var(--amber);';
+  const cellBad = 'background:var(--red-dim);border-color:var(--red);';
+  const sel = (opts, cur, onch, css) => `<select class="fs" style="width:auto;min-width:0;padding:4px 6px;font-size:12.5px;${css || ''}" onchange="${onch}">${opts.map(o => { const [v, l] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(v)}" ${String(v) === String(cur ?? '') ? 'selected' : ''}>${esc(l)}</option>`; }).join('')}</select>`;
+  const head = `
+  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
+    <input class="search-bar" placeholder="Search recipes…" value="${esc(ORG.q)}" oninput="ORG.q=this.value;renderOrganize();const e=document.getElementById('org-q');e.focus();e.setSelectionRange(e.value.length,e.value.length)" style="flex:1;min-width:170px;margin:0;" id="org-q">
+    ${sel([['', 'All types'], ['menu', 'Menu items'], ['prep', 'Prep items']], ORG.fKind, "ORG.fKind=this.value;renderOrganize()")}
+    ${sel([['', 'All books'], ['__none', 'Not in a book']].concat(recipeBooks.map(b => [b.id, b.icon + ' ' + b.name])), ORG.fBook, "ORG.fBook=this.value;renderOrganize()")}
+    ${sel([['', 'Show all'], ['flags', '! Needs attention'], ['ai', '✨ AI suggested'], ['changed', 'Unsaved changes']], ORG.fFlag, "ORG.fFlag=this.value;renderOrganize()")}
+    ${sel([['name', 'Sort: Name'], ['kind', 'Sort: Type'], ['category', 'Sort: Category'], ['flags', 'Sort: Needs attention']], ORG.sort, "ORG.sort=this.value;renderOrganize()")}
+  </div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;padding:10px 12px;border-radius:12px;background:rgba(107,79,160,.08);border:1px solid rgba(107,79,160,.25);">
+    <button class="btn btn-accent" style="background:#6b4fa0;border-color:#6b4fa0" ${ORG.running ? 'disabled' : ''} onclick="orgRunAi()">${ORG.running ? ORG.running : `✨ AI organize ${selN ? selN + ' selected' : rows.length + ' shown'}`}</button>
+    <input class="fi" placeholder="Optional instructions for AI, e.g. “soups go in Hot Line, dressings in Cold & Prep”" value="${esc(ORG.note)}" onchange="ORG.note=this.value" style="flex:1;min-width:220px;padding:6px 10px;font-size:12.5px;">
+    ${aiN ? `<span style="font-size:12px;color:#6b4fa0;font-weight:700">${aiN} AI suggestion${aiN > 1 ? 's' : ''} filled in — fix any wrong ones, then Save</span>` : ''}
+  </div>
+  ${selN ? `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;font-size:12.5px;">
+    <b>${selN} selected:</b>
+    ${sel([['', 'Set type…'], ['menu', 'Menu item'], ['prep', 'Prep item']], '', "orgBulk('kind',this.value)")}
+    ${sel([['', 'Set category…']].concat(ORG_CATS.map(c => [c, c])), '', "orgBulk('category',this.value)")}
+    ${sel([['', 'Add to book…']].concat(recipeBooks.map(b => [b.id, b.icon + ' ' + b.name])), '', "orgBulk('addbook',this.value)")}
+    ${sel([['', 'Remove from book…']].concat(recipeBooks.map(b => [b.id, b.icon + ' ' + b.name])), '', "orgBulk('rmbook',this.value)")}
+    <button class="btn" onclick="ORG.sel.clear();renderOrganize()">Clear selection</button></div>` : ''}`;
+
+  const allSel = rows.length && rows.every(({ r }) => ORG.sel.has(r.id));
+  const th = 'text-align:left;font-size:11px;text-transform:uppercase;letter-spacing:.4px;color:var(--text3);padding:8px 8px;border-bottom:2px solid var(--border);position:sticky;top:0;background:var(--surface);z-index:1;white-space:nowrap;';
+  const td = 'padding:6px 8px;border-bottom:1px solid var(--border);vertical-align:middle;';
+  const body = rows.map(({ r, d }) => {
+    const diff = orgDiff(r), aiS = ORG.aiCells.get(r.id), sug = ORG.ai.get(r.id);
+    const c = f => orgIsAi(r.id, f) ? cellAi : diff.includes(f) ? cellCh : '';
+    const prep = d.kind === 'prep', noYield = prep && !(d.yield_amount > 0 && d.yield_unit);
+    const pct = !prep && d.menu_price > 0 ? recipeCost(r.id) / (d.servings || 1) / d.menu_price * 100 : null;
+    const flags = orgFlags(r, d);
+    const chips = [...d.books].map(bid => { const b = recipeBooks.find(x => x.id === bid); if (!b) return ''; const ai = aiS && aiS.has('books:' + bid);
+      return `<span style="display:inline-flex;align-items:center;gap:3px;font-size:11.5px;padding:2px 4px 2px 8px;border-radius:99px;margin:1px 2px;white-space:nowrap;border:1px solid ${ai ? '#6b4fa0' : 'var(--border)'};background:${ai ? 'rgba(107,79,160,.13)' : 'var(--surface2)'}">${b.icon} ${esc(b.name)}<button onclick="orgBook('${r.id}','${bid}',false)" title="Remove" style="border:none;background:none;cursor:pointer;color:var(--text3);font-weight:800;padding:0 3px">×</button></span>`; }).join('');
+    const addOpts = recipeBooks.filter(b => !d.books.has(b.id));
+    return `<tr style="${ORG.sel.has(r.id) ? 'background:var(--green-dim)' : ''}">
+      <td style="${td}"><input type="checkbox" ${ORG.sel.has(r.id) ? 'checked' : ''} onchange="this.checked?ORG.sel.add('${r.id}'):ORG.sel.delete('${r.id}');renderOrganize()"></td>
+      <td style="${td}min-width:180px"><input class="fi" value="${esc(d.name)}" onchange="orgSet('${r.id}','name',this.value.trim())" style="padding:5px 8px;font-weight:700;font-size:13px;${c('name')}"></td>
+      <td style="${td}">${sel([['menu', 'Menu item'], ['prep', 'Prep item']], d.kind, `orgSet('${r.id}','kind',this.value)`, c('kind'))}</td>
+      <td style="${td}">${sel(ORG_CATS, d.category, `orgSet('${r.id}','category',this.value)`, c('category'))}</td>
+      <td style="${td}min-width:200px">${chips}${addOpts.length ? sel([['', '+ book']].concat(addOpts.map(b => [b.id, b.icon + ' ' + b.name])), '', `this.value&&orgBook('${r.id}',this.value,true)`, 'font-size:11.5px;padding:2px 4px;' + (diff.includes('books') && !aiS ? '' : '')) : ''}</td>
+      <td style="${td}white-space:nowrap">${prep
+        ? `<input class="fi" type="number" min="0" step="0.01" value="${d.yield_amount ?? ''}" placeholder="batch" onchange="orgSet('${r.id}','yield_amount',this.value)" style="width:64px;padding:4px 6px;font-size:12.5px;${noYield ? cellBad : c('yield_amount')}">
+           ${sel(ORG_UNITS.map(u => [u, u || 'unit']), d.yield_unit, `orgSet('${r.id}','yield_unit',this.value)`, noYield ? cellBad : c('yield_amount'))}`
+        : `<span style="font-size:11px;color:var(--text3)">serves</span> <input class="fi" type="number" min="1" value="${d.servings}" onchange="orgSet('${r.id}','servings',this.value)" style="width:52px;padding:4px 6px;font-size:12.5px;${c('servings')}">`}</td>
+      <td style="${td}">${prep ? '<span style="color:var(--text3);font-size:12px">—</span>' : `<input class="fi" type="number" min="0" step="0.01" value="${d.menu_price || ''}" placeholder="$" onchange="orgSet('${r.id}','menu_price',this.value)" style="width:72px;padding:4px 6px;font-size:12.5px;${!(d.menu_price > 0) ? cellBad : c('menu_price')}">`}</td>
+      <td style="${td}font-family:var(--fm);font-size:12.5px;white-space:nowrap">${pct == null ? (prep ? `<span style="font-size:11.5px;color:var(--text3)">${esc(typeof prepCostLabel === 'function' ? (prepCostLabel(r) || '') : '')}</span>` : '—') : `<b style="color:${pct <= kitchenTarget ? 'var(--green)' : pct <= kitchenTarget + 8 ? 'var(--amber)' : 'var(--red)'}">${pct.toFixed(1)}%</b>`}</td>
+      <td style="${td}font-size:11.5px;max-width:220px">
+        ${flags.length ? `<div style="color:var(--red);font-weight:700">! ${flags.join(' · ')}</div>` : ''}
+        ${sug ? `<div style="color:#6b4fa0">✨ ${esc(sug.why || '')}</div>` : ''}
+        ${diff.length || aiS?.size ? `<button class="btn" style="padding:1px 8px;font-size:11px;margin-top:2px" onclick="orgUndoRow('${r.id}')">↺ Undo row</button>` : ''}
+      </td></tr>`;
+  }).join('');
+  root.innerHTML = head + `<div style="font-size:12px;color:var(--text3);margin-bottom:6px;display:flex;gap:14px;flex-wrap:wrap">
+      <span>${rows.length} of ${recipes.filter(r => r.owner_id === currentUser.id).length} recipes</span>
+      <span><span style="display:inline-block;width:10px;height:10px;border-radius:3px;${cellAi}border:1px solid #6b4fa0"></span> AI suggestion</span>
+      <span><span style="display:inline-block;width:10px;height:10px;border-radius:3px;${cellCh}border:1px solid var(--amber)"></span> your change</span>
+      ${ORG.only ? `<span style="font-weight:700;color:var(--green)">Showing the ${ORG.only.size} recipes you just imported <button class="btn" style="padding:1px 8px;font-size:11px" onclick="ORG.only=null;renderOrganize()">Show all ✕</button></span>` : ''}
+      <span><span style="display:inline-block;width:10px;height:10px;border-radius:3px;${cellBad}border:1px solid var(--red)"></span> missing</span></div>
+    <div style="overflow:auto;max-height:calc(100vh - 300px);border:1px solid var(--border);border-radius:12px;background:var(--surface)">
+    <table style="width:100%;border-collapse:collapse">
+      <thead><tr><th style="${th}"><input type="checkbox" ${allSel ? 'checked' : ''} onchange="orgRows().forEach(({r})=>this.checked?ORG.sel.add(r.id):ORG.sel.delete(r.id));renderOrganize()"></th>
+        <th style="${th}">Recipe</th><th style="${th}">Type</th><th style="${th}">Category</th><th style="${th}">Books</th><th style="${th}">Batch / Serves</th><th style="${th}">Menu $</th><th style="${th}">Food cost</th><th style="${th}min-width:170px">Notes</th></tr></thead>
+      <tbody>${body || `<tr><td colspan="9" style="padding:20px;text-align:center;color:var(--text3)">No recipes match.</td></tr>`}</tbody></table></div>
+    <div style="position:sticky;bottom:0;display:flex;gap:8px;justify-content:flex-end;align-items:center;padding:12px 0 4px;background:linear-gradient(transparent,var(--bg) 30%)">
+      ${changed ? `<span style="font-size:13px;font-weight:700;color:var(--amber)">${changed} recipe${changed > 1 ? 's' : ''} with unsaved changes</span>` : '<span style="font-size:12.5px;color:var(--text3)">No unsaved changes</span>'}
+      <button class="btn" ${changed ? '' : 'disabled'} onclick="orgDiscard()">Discard</button>
+      <button class="btn btn-accent" id="org-save" ${changed ? '' : 'disabled'} onclick="orgSave()">Save ${changed || ''} change${changed === 1 ? '' : 's'}</button></div>`;
+}
+
+function orgBulk(what, val) {
+  if (!val) return;
+  for (const id of ORG.sel) {
+    if (!recipes.some(r => r.id === id)) continue;
+    const d = orgEdit(id);
+    if (what === 'kind') { d.kind = val; if (val === 'prep') d.servings = 1; orgClearAi(id, 'kind'); }
+    if (what === 'category') { d.category = val; orgClearAi(id, 'category'); }
+    if (what === 'addbook') d.books.add(val);
+    if (what === 'rmbook') d.books.delete(val);
+  }
+  renderOrganize();
+}
+
+async function orgRunAi() {
+  const pool = ORG.sel.size ? recipes.filter(r => ORG.sel.has(r.id)) : orgRows().map(x => x.r);
+  if (!pool.length) { toast('No recipes to organize.', 'err'); return; }
+  if (!recipeBooks.length) toast('Tip: create a few books first (e.g. Hot Line, Cold & Prep) so AI can sort recipes into them.');
+  const payload = pool.map(r => {
+    const d = orgGet(r);
+    return { id: r.id, name: d.name, kind: d.kind, category: d.category, yield_amount: d.yield_amount, yield_unit: d.yield_unit, price: d.menu_price || null,
+      ingredients: recipeIngredients.filter(x => x.recipe_id === r.id).map(x => { const i = ingredients.find(g => g.id === x.ingredient_id); return i ? `${x.quantity} ${x.unit} ${i.name}` : null; }).filter(Boolean),
+      components: recipeComponents.filter(x => x.parent_recipe_id === r.id).map(x => recipes.find(y => y.id === x.component_recipe_id)?.name).filter(Boolean),
+      steps: recipeSteps.filter(x => x.recipe_id === r.id).sort((a, b) => a.step_number - b.step_number).map(x => x.instruction).join(' ').slice(0, 200) };
+  });
+  const books = recipeBooks.map(b => ({ id: b.id, name: b.name, icon: b.icon }));
+  const groups = []; for (let i = 0; i < payload.length; i += 40) groups.push(payload.slice(i, i + 40));
+  let done = 0, applied = 0, failed = 0;
+  ORG.running = `✨ Organizing… 0 of ${payload.length}`; renderOrganize();
+  const headers = await aiHeaders();
+  for (const g of groups) {
+    let ok = false;
+    for (let attempt = 1; attempt <= 2 && !ok; attempt++) {
+      try {
+        const r = await fetch(`${SB_URL}/functions/v1/organize-recipes`, { method: 'POST', headers, body: JSON.stringify({ recipes: g, books, note: ORG.note }) });
+        const dta = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(dta.error || `Error ${r.status}`);
+        for (const s of dta.suggestions || []) applied += orgApplySuggestion(s);
+        ok = true;
+      } catch (e) { if (attempt === 2) { failed += g.length; console.error('organize', e); toast('AI could not organize some recipes: ' + e.message, 'err'); } else await new Promise(k => setTimeout(k, 2000)); }
+    }
+    done += g.length; ORG.running = `✨ Organizing… ${done} of ${payload.length}`; renderOrganize();
+  }
+  ORG.running = false;
+  if (ORG.fFlag === '') ORG.fFlag = applied ? 'ai' : '';
+  renderOrganize();
+  if (!failed) toast(applied ? `✓ AI filled in ${applied} change${applied > 1 ? 's' : ''} (purple). Fix any wrong ones, then Save.` : '✓ AI agrees with how everything is set up.', 'ok');
+}
+function orgApplySuggestion(s) {
+  const r = recipes.find(x => x.id === s.id); if (!r) return 0;
+  const cur = orgGet(r); let n = 0;
+  const d = orgEdit(r.id); const cells = ORG.aiCells.get(r.id) || new Set();
+  if (s.kind && s.kind !== cur.kind) { d.kind = s.kind; if (s.kind === 'prep') d.servings = 1; cells.add('kind'); n++; }
+  if (s.category && s.category !== cur.category) { d.category = s.category; cells.add('category'); n++; }
+  for (const b of s.book_ids || []) if (!d.books.has(b)) { d.books.add(b); cells.add('books:' + b); n++; }
+  if (d.kind === 'prep' && !(d.yield_amount > 0 && d.yield_unit) && s.yield_amount > 0 && s.yield_unit) { d.yield_amount = s.yield_amount; d.yield_unit = s.yield_unit; cells.add('yield_amount'); n++; }
+  if (cells.size) ORG.aiCells.set(r.id, cells);
+  ORG.ai.set(r.id, s);
+  if (!n && !orgDiff(r).length) ORG.draft.delete(r.id);
+  return n;
+}
+
+async function orgSave() {
+  const list = recipes.filter(r => orgDiff(r).length);
+  if (!list.length) return;
+  const bad = list.filter(r => { const d = ORG.draft.get(r.id); return d.kind === 'prep' && !(d.yield_amount > 0 && d.yield_unit); });
+  if (bad.length && !confirm(`${bad.length} prep item${bad.length > 1 ? 's have' : ' has'} no batch size, so dishes using ${bad.length > 1 ? 'them' : 'it'} can't be costed yet. Save anyway?`)) return;
+  const btn = document.getElementById('org-save'); if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+  const now = new Date().toISOString(); let errors = 0;
+  const adds = [], dels = [];
+  const ups = list.map(r => {
+    const d = ORG.draft.get(r.id), b = orgBase(r);
+    d.books.forEach(x => { if (!b.books.has(x)) adds.push({ book_id: x, recipe_id: r.id }); });
+    b.books.forEach(x => { if (!d.books.has(x)) dels.push([x, r.id]); });
+    return { id: r.id, row: { name: d.name, recipe_type: d.kind === 'prep' ? 'component' : 'recipe', category: d.category,
+      servings: d.kind === 'prep' ? 1 : d.servings, menu_price: d.kind === 'prep' ? 0 : (d.menu_price || 0),
+      yield_amount: d.yield_amount || null, yield_unit: d.yield_unit || null, updated_at: now } };
+  });
+  for (let i = 0; i < ups.length; i += 8) {
+    const res = await Promise.all(ups.slice(i, i + 8).map(u => sb.from('recipes').update(u.row).eq('id', u.id)));
+    res.forEach(x => { if (x.error) { errors++; console.error(x.error); } });
+  }
+  if (adds.length) { const { error } = await sb.from('recipe_book_items').upsert(adds, { onConflict: 'book_id,recipe_id', ignoreDuplicates: true }); if (error) { errors++; console.error(error); } }
+  for (const [bk, rid] of dels) { const { error } = await sb.from('recipe_book_items').delete().eq('book_id', bk).eq('recipe_id', rid); if (error) { errors++; console.error(error); } }
+  await loadAll();
+  if (errors) { toast(`Saved, but ${errors} change${errors > 1 ? 's' : ''} failed — they're still shown below. Try Save again.`, 'err'); for (const r of recipes) if (!orgDiff(r).length) { ORG.draft.delete(r.id); ORG.aiCells.delete(r.id); } }
+  else { ORG.draft.clear(); ORG.aiCells.clear(); ORG.ai.clear(); toast(`✓ Saved ${list.length} recipe${list.length > 1 ? 's' : ''}.`); if (ORG.fFlag === 'ai' || ORG.fFlag === 'changed') ORG.fFlag = ''; }
+  renderOrganize();
 }
 
 // ── INGREDIENT MODAL TABS ──
@@ -4984,12 +5232,13 @@ function nav(panel,el){
   document.querySelectorAll('.nav-item').forEach(n=>n.classList.remove('active'));
   document.getElementById('panel-'+panel).classList.add('active');
   el.classList.add('active');
-  const titles={dashboard:'Dashboard',recipes:'Recipes',books:'Recipe Books',ingredients:'Ingredients',costing:'Costing',prepsheets:'Prep Sheets',bulkimport:'Bulk Recipe Import',invoices:'Bulk Invoice Import',affiliate:'Affiliate Program'};
+  const titles={dashboard:'Dashboard',recipes:'Recipes',books:'Recipe Books',ingredients:'Ingredients',costing:'Costing',prepsheets:'Prep Sheets',bulkimport:'Bulk Recipe Import',organize:'Organize Recipes',invoices:'Bulk Invoice Import',affiliate:'Affiliate Program'};
   document.getElementById('panel-title').textContent=titles[panel]||panel;
   if(panel==='costing')renderCostTable();
   if(panel==='prepsheets')populatePrepSelect();
   if(panel==='invoices')renderInvoices();
   if(panel==='books')renderBooks();
+  if(panel==='organize')renderOrganize();
   // Always show upload zone when navigating to import panels
   if(panel==='bulkimport'){
     document.getElementById('bulk-recipe-upload-zone').style.display='block';
