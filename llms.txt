@@ -1,0 +1,34 @@
+# KitchenPro
+
+> Recipe management and food costing built for restaurant kitchens.
+
+KitchenPro is recipe and cost control software for real kitchens. Snap a photo of any recipe and AI extracts ingredients, costs, and prep steps. Manage food costs, scale batches, print prep sheets, and run the kitchen from one place.
+
+KitchenPro is built by Tony Marciante, chef-owner of Chef Tony's Fresh Seafood in Rockville, Maryland.
+
+## Pricing
+
+- Trial: $1 for the first 14 days, full access
+- Monthly: $24/month after the trial
+- Cancel anytime
+
+## Pages
+
+- [Home](https://kitchenpro.restaurant/): Product overview, features, and pricing
+- [App](https://kitchenpro.restaurant/app): Sign in or start a trial
+- [Privacy](https://kitchenpro.restaurant/privacy): Privacy policy
+- [Terms](https://kitchenpro.restaurant/terms): Terms of service
+
+## Features
+
+- AI recipe import from photos, PDFs, handwritten cards, and printed menus
+- Live food costing and food cost percentage
+- Bulk ingredient upload from Excel or CSV
+- Step-by-step photo guides
+- Printable prep sheets
+- Batch scaling
+
+## Contact
+
+- Email: hello@kitchenpro.restaurant
+- Works with PriceHarbor: https://priceharbor.io
